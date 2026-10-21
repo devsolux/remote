@@ -1,0 +1,14 @@
+{
+  "name": "remote",
+  "displayName": "Remote MCP",
+  "version": "1.0.0",
+  "description": "Remote MCP: named projects, guarded push/pull over FTP, SFTP, S3 and GitHub, plus local file and process tools.",
+  "author": {
+    "name": "Devsolux",
+    "url": "https://github.com/devsolux"
+  },
+  "homepage": "https://github.com/devsolux/remote",
+  "repository": "https://github.com/devsolux/remote",
+  "license": "MIT",
+  "keywords": ["mcp", "filesystem", "sftp", "ftp", "s3", "github", "sync", "developer-tools"]
+}

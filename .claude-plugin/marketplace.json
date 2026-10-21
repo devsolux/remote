@@ -1,0 +1,17 @@
+{
+  "name": "devsolux-remote",
+  "version": "1.0.0",
+  "description": "Remote MCP for Claude Code: named projects and guarded remote filesystem sync.",
+  "owner": {
+    "name": "Devsolux",
+    "url": "https://github.com/devsolux"
+  },
+  "plugins": [
+    {
+      "name": "remote",
+      "source": "./",
+      "description": "Remote MCP: named projects, guarded push/pull over FTP, SFTP, S3 and GitHub, plus local file and process tools.",
+      "category": "Productivity"
+    }
+  ]
+}

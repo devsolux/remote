@@ -1,0 +1,11 @@
+{
+  "name": "@devsolux/remote-sdk-probe",
+  "version": "1.0.0",
+  "description": "Independent official MCP SDK client probe for Remote MCP; never imported or bundled by the runtime.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1"
+  }
+}

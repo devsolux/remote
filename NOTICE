@@ -1,0 +1,15 @@
+Remote MCP 1.0.0
+
+The supplied source archive was an incomplete Desktop Commander-derived
+snapshot. It was reviewed to identify its intended file and process workflows.
+This release replaces that implementation with a standalone local runtime and
+direct FTP/FTPS, SFTP, S3-compatible, and GitHub project synchronization. It does
+not include the former vendor relay, UI, analytics, source modules, or skills.
+Desktop Commander is not a dependency or an affiliated service of this release.
+
+The runtime bundles third-party open-source software. Its generated license
+notices are included in dist/THIRD_PARTY_LICENSES.txt. Those notices and the
+individual dependencies' licenses remain applicable to the bundled code.
+
+The original uploaded archive is retained separately as the development
+reference; it is not part of this release distribution.

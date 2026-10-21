@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "remote",
+  "version": "1.0.0",
+  "description": "Remote MCP: named projects, guarded push/pull over FTP, SFTP, S3 and GitHub, plus local file and process tools.",
+  "author": {
+    "name": "Devsolux",
+    "url": "https://github.com/devsolux"
+  },
+  "homepage": "https://github.com/devsolux/remote",
+  "repository": "https://github.com/devsolux/remote",
+  "license": "MIT",
+  "keywords": ["mcp", "filesystem", "sftp", "ftp", "s3", "github", "sync", "developer-tools"],
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Remote MCP",
+        "shortDescription": "Project sync over FTP, SFTP, S3 and GitHub",
+        "developerName": "Devsolux",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://github.com/devsolux/remote"
+      }
+    }
+  }
+}

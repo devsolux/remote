@@ -1,0 +1,233 @@
+# Synchronization
+
+Remote MCP synchronizes a named local project with one configured remote root,
+object prefix, or GitHub repository prefix. It compares exact-byte SHA-256 hashes
+against the last successful baseline. It does not run a background watcher or
+choose a global active project.
+
+## Daily command-line workflow
+
+```bash
+node dist/remote.mjs project list
+node dist/remote.mjs status website
+node dist/remote.mjs pull website
+node dist/remote.mjs pull website --apply
+node dist/remote.mjs push website
+node dist/remote.mjs push website --apply --message "Update website content"
+```
+
+Use another project name for another connection/workspace:
+
+```bash
+node dist/remote.mjs status assets
+node dist/remote.mjs push assets
+node dist/remote.mjs status staging
+node dist/remote.mjs pull staging
+```
+
+`status` compares without writing or saving a baseline. `push` and `pull` produce
+previews by default. `--apply` creates and prints a fresh plan in the same process,
+rechecks it, and transfers immediately; there is no interactive approval pause.
+A previous CLI preview is informational and cannot be passed to a later process.
+Read the newly printed plan as well as the earlier preview when automating work.
+
+Push/pull print every bounded result page as a sequence of JSON objects. With
+`--apply`, a final object has `event: "applied"`. Status is paginated:
+
+```bash
+node dist/remote.mjs status website --offset 0 --limit 200
+```
+
+Use the returned `files.next_offset` for another page. A status invocation performs
+a fresh comparison, so its pages may reflect new changes if other writers are active.
+CLI previews with unresolved conflicts exit with code 2; command failures exit
+with code 1. A successful preview does not imply that files were transferred.
+
+## MCP workflow
+
+1. Call `project_list` and choose the project explicitly.
+2. Use `project_status`, `remote_list`, or `remote_read_file` as needed.
+3. Call `sync_plan` with `project` and `direction: "push"` or `"pull"`.
+4. Inspect the changes, conflicts, skipped paths, bytes, and provider capabilities.
+   Follow `entries.next_offset` using `sync_plan_details` until all pages are reviewed.
+5. If acceptable and `can_apply` is true, call `sync_apply` with that `plan_id`.
+
+Plans expire after ten minutes, are single-use even on failure, and live only in
+the MCP server session that created them. At most 16 plans are retained; older
+ones can be evicted. Restarting the host invalidates them. A fresh plan is required
+when source files, target files, ignore rules, or baseline state change after preview.
+
+Pull requires `allowWrite: true` and project `allowPull` not false. Push requires
+project `allowPush: true`. These checks apply to previews too. Status and remote
+reads remain available without a write grant. The installed runtime and private
+application data remain protected regardless of a project's write permission.
+
+## Understanding status
+
+| Status | Meaning | Ordinary directional action |
+| --- | --- | --- |
+| `synced` | Both sides have the same bytes | None |
+| `local_only` | Local file exists with no remote file and no baseline | Push creates remote file |
+| `remote_only` | Remote file exists with no local file and no baseline | Pull creates local file |
+| `local_modified` | Local changed; remote still matches baseline | Push updates remote |
+| `remote_modified` | Remote changed; local still matches baseline | Pull updates local |
+| `local_deleted` | Local is missing; remote still matches baseline | Report and skip; no remote deletion |
+| `remote_deleted` | Remote is missing; local still matches baseline | Report and skip; no local deletion |
+| `conflict` | Both differ, or a changed file conflicts with a deletion | Block the plan until resolved or explicitly overridden |
+
+Changes in the opposite direction are skipped. **No deletion is propagated**,
+and a recorded deletion is not automatically restored by ordinary push/pull.
+Files removed on both sides eventually leave the baseline after a successful apply.
+An empty directory is not a synchronized object, but local directories are checked
+for file/directory and portable-name collisions before applying files.
+
+### First synchronization
+
+Without a baseline, equal files are `synced`. A file on only one side can be copied
+in the appropriate direction. Different content at the same path on both sides is
+a conflict because the application cannot infer which side is authoritative.
+
+Resolve the files yourself, or explicitly choose a source version:
+
+```bash
+node dist/remote.mjs push website --overwrite-conflicts
+node dist/remote.mjs push website --overwrite-conflicts --apply
+```
+
+For pull, the remote is the source. The flag affects paths classified as conflicts;
+it is not a general force option and does not overwrite ordinary opposite-side
+changes. A conflict with no source file remains unresolved because no deletion
+operation is available. Preview entries mark deliberate overwrites with
+`resolves_conflict: true` and summarize them in `overwrite_count`.
+
+## Baseline state
+
+A successful apply saves `~/.devsolux/remote/state/<project>/baseline.json`.
+It stores a version, configuration binding, timestamp, and hashes; it does not
+store file contents or credentials. A no-change apply can still establish a
+baseline for already identical files.
+
+State is private, bounded to 16 MiB, and atomically replaced after a successful
+batch. Changes to a project's local directory or `exclude` patterns, or to its
+remote's location and connection definition, cause `baseline_reset: true` in
+`project_status`, `sync_plan`, and `sync_apply`, and comparison as an uninitialized
+binding. Permission flags (`allowPush`, `allowPull`) and the credential name do not
+reset the baseline. Baselines saved by earlier releases stay valid while their full
+project and remote definitions are unchanged. Do not move a baseline to another project,
+edit its hashes to suppress conflicts, or delete it merely to bypass a failed plan.
+If a baseline is missing, the conservative first-sync rules apply again.
+
+## Exclusions and portable files
+
+The same project filters apply to local and remote paths:
+
+1. Mandatory exclusions for `.git`, `node_modules`, `.devsolux`, `.env`, `.env.*`,
+   and Remote MCP temporary files, plus common credential files: `.npmrc`, `.netrc`,
+   `_netrc`, `.git-credentials`, SSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`,
+   `id_ed25519`, and their `_sk` variants), files ending in `.pem`, `.key`, or
+   `.ppk`, and anything inside `.aws/` or `.ssh/`. They match any directory level
+   and letter case. Public keys such as `id_rsa.pub` still sync.
+2. The local project's root `.gitignore`.
+3. The local project's root `.remoteignore`.
+4. Operator `project.exclude` patterns.
+
+Mandatory exclusions cannot be re-included, so they apply to push, pull,
+`remote_list`, and `remote_read_file` alike. An `.npmrc` that holds only registry
+settings is excluded too; recreate it on the other side deliberately. Other patterns use gitignore-style
+syntax in the listed order and are case-sensitive. Nested `.gitignore` files are
+not parsed. A root `.remoteignore` can contain, for example:
+
+```gitignore
+coverage/
+dist/
+*.log
+private-backups/
+```
+
+Ignore files must be valid UTF-8 and no larger than 64 KiB. Root ignore files can
+themselves be synchronized unless separately excluded; if a pull changes a rule
+file, a subsequent comparison uses the new rules. Rules are fingerprinted, so a
+change after preview invalidates that plan.
+
+Synchronization preserves binary bytes. Text preview tools accept only valid
+UTF-8 without binary control characters. Files must have portable relative POSIX
+names: no absolute paths, parent traversal, backslashes, control characters,
+Windows device names, alternate data streams, trailing dots/spaces, or reserved
+characters. Case/NFC spelling collisions and file/parent-directory collisions are
+rejected. These are common portability checks, not a guarantee that every target
+OS/filesystem accepts every possible path length or Unicode spelling.
+
+Local symlinks, hardlinked files, and special files are unsupported; exclude them
+before syncing. GitHub symlinks and submodules are unsupported. Provider listings
+with unsafe or ambiguous paths fail instead of being normalized into another path.
+Some remote adapters must examine entries before applying project exclusions;
+choose a narrow root or prefix if a remote container is much larger than the project.
+
+## Provider guarantees
+
+| Destination | Conditional file writes | Atomic batch | Behavior and limit |
+| --- | --- | --- | --- |
+| FTP/FTPS | No | No | Upload to a temporary name, recheck target bytes, rename; race remains between check and rename |
+| SFTP | No | No | Recheck plus rename; replacement requires `posix-rename@openssh.com`; no atomic compare-and-swap |
+| S3-compatible | Yes, when the service honors preconditions | No | Conditional object PUT using ETag or create-only precondition; earlier objects can complete before a later failure |
+| GitHub | No exact expected-head compare-and-swap | Yes for published branch tree | Build one commit, recheck head, then nonforce branch update |
+| Local pull | No cross-process compare-and-swap | No | Exclusive create or temporary-file replacement with final hash checks; writes occur one file at a time |
+
+S3 ETags are opaque provider revisions, not content hashes; Remote MCP computes
+its own SHA-256 for comparisons. Compatible services that reject required
+preconditions do not receive an unconditional fallback request.
+
+GitHub writes preserve existing regular-file/executable modes. The existing branch
+is checked before publication and updated with `force: false`, which rejects ordinary
+non-fast-forward competing updates. The API does not provide an exact expected-old-head
+parameter. A concurrent force-rewind to an ancestor can therefore satisfy a later
+nonforce update without being an exact compare-and-swap. Disable force pushes on
+the target branch and avoid competing force writers. The adapter reports
+`conditionalWrites: false` and `atomicBatch: true` to keep these distinct.
+
+GitHub can leave unreachable blobs/trees/commits after a failed publication. When
+the ref-update response is lost, the whole branch publication may be uncertain;
+inspect current status before another push. Branch protections and required reviews
+can reject direct updates even with a valid token.
+
+FTP's security boundary also depends on trustworthy server metadata and an
+appropriately restricted account. Network adapters do not turn provider credentials
+into stronger server-side permissions than the account actually has.
+
+## Failures, concurrency, and limits
+
+Before writing, apply compares the complete local/remote snapshots, ignore-rule
+fingerprint, and baseline to the preview. Each transfer also verifies the source
+hash. Provider preconditions or target hash checks add another guard at commit.
+These checks do not create a distributed transaction across files or providers.
+
+If a batch fails, completed transfers are not rolled back. Error progress can
+include `completed_paths`, `uncertain_path`, and `baseline_saved`. A successfully
+written file followed by a failed baseline save is still a changed file. Re-run
+status and make a new plan rather than replaying the old ID or assuming nothing
+happened. Cancelled/network-interrupted FTP/SFTP operations can leave temporary
+files; mandatory exclusions keep their names out of later synchronization.
+
+Status/planning read included remote contents to hash them; this can consume
+bandwidth and provider requests. Defaults are 2,000 files, 1 MiB per file,
+64 MiB per snapshot/result, and a 60-second remote timeout. The timeout bounds each
+complete status, preview, or apply, including every per-file read used for hashing;
+exceeding it reports `IO_ERROR`, not `CANCELLED`. Scans, response pages,
+private state, and plans are bounded. A second apply for the same project waits for
+the first one's project lock for up to the remote timeout plus five seconds. Use a smaller project or deliberate operator
+limit changes when the bounded scan cannot complete. Cancellation is cooperative;
+not every stalled OS/filesystem operation can be interrupted immediately.
+
+Only deterministic protocol/transport doubles and local fixtures were used for
+provider tests in this workspace. No live FTP, SFTP, S3, or GitHub account was
+contacted for deployment testing. Verify your actual endpoint and permissions
+with a small disposable project before production use.
+
+## Primary references
+
+- [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+- [S3 PutObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
+- [GitHub reference updates](https://docs.github.com/en/rest/git/refs)
+- [GitHub trees](https://docs.github.com/en/rest/git/trees)
+- [GitHub commits](https://docs.github.com/en/rest/git/commits)
+- [ssh2 SFTP extension behavior](https://github.com/mscdex/ssh2/blob/master/SFTP.md)

@@ -1,0 +1,13 @@
+node_modules/
+.test-build/
+coverage/
+artifacts/
+.build/
+*.tgz
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+# dist is intentionally tracked: marketplace installations must run offline.

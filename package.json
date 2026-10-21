@@ -1,0 +1,75 @@
+{
+  "name": "@devsolux/remote",
+  "version": "1.0.0",
+  "description": "Remote MCP: named project sync over FTP, SFTP, S3 and GitHub for Claude and Codex",
+  "type": "module",
+  "license": "MIT",
+  "author": "Devsolux",
+  "homepage": "https://github.com/devsolux/remote",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/devsolux/remote.git"
+  },
+  "bugs": {
+    "url": "https://github.com/devsolux/remote/issues"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "remote-mcp": "dist/remote.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "build:check": "node scripts/build.mjs --check",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "start": "node dist/remote.mjs",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "validate:plugins": "node scripts/validate-packaging.mjs",
+    "check": "npm run typecheck && npm run build:check && npm test && npm run validate:plugins && npm run packages:check && npm run schemas:check",
+    "packages:generate": "node scripts/packages.mjs --write",
+    "packages:check": "node scripts/packages.mjs --check",
+    "schemas:write": "node scripts/schemas.mjs --write",
+    "schemas:check": "node scripts/schemas.mjs --check",
+    "manifest:write": "node scripts/manifest.mjs --write",
+    "manifest:check": "node scripts/manifest.mjs --check",
+    "source:inspect": "node scripts/inspect-source.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "pack:release": "node scripts/package-release.mjs"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "3.1154.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@types/node": "22.19.0",
+    "@types/ssh2": "1.15.6",
+    "basic-ftp": "6.2.3",
+    "esbuild": "0.27.2",
+    "ignore": "7.0.13",
+    "ssh2": "1.17.0",
+    "typescript": "5.9.3",
+    "zod": "3.25.76"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "mcp",
+    "claude",
+    "codex",
+    "plugin",
+    "filesystem",
+    "terminal",
+    "sftp",
+    "ftp",
+    "s3",
+    "github",
+    "sync"
+  ]
+}

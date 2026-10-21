@@ -1,0 +1,426 @@
+# Configuration and credentials
+
+Remote MCP 1.0.0 keeps operator-owned data under
+`path.join(os.homedir(), '.devsolux', 'remote')` on all supported OS families.
+
+| Purpose | Default location |
+| --- | --- |
+| Policy, named remotes, named projects | `~/.devsolux/remote/config.json` |
+| Separate plaintext secret store | `~/.devsolux/remote/credentials.json` |
+| Successful sync baseline | `~/.devsolux/remote/state/<project>/baseline.json` |
+
+On Windows, `~` means the OS user's home, typically `%USERPROFILE%`. JSON paths
+can use forward slashes, for example `C:/Users/Alice/projects/website`.
+Nothing is imported from older locations or vendor accounts.
+
+## Initialize and choose a home
+
+From the extracted release directory:
+
+```bash
+node dist/remote.mjs init
+node dist/remote.mjs --check-config
+```
+
+`init` creates private storage and this configuration, without creating credentials:
+
+```json
+{
+  "roots": [],
+  "allowWrite": false,
+  "allowExec": false,
+  "remotes": {},
+  "projects": {}
+}
+```
+
+Use `init --allow-write` when creating a new policy that permits local edits and
+pulls. Initialization is idempotent: existing policy is validated, not overwritten
+or elevated. Existing policy changes require a deliberate operator edit.
+
+Directory selection is independent of cwd:
+
+1. `--config ABSOLUTE_FILE` takes precedence over `REMOTE_MCP_CONFIG`.
+2. An explicit config file uses its parent as the private data directory.
+3. `REMOTE_MCP_HOME` can select an absolute private directory, with `config.json`
+   inside it by default. If an explicit config is also supplied, it must be directly
+   inside that same directory.
+4. Otherwise use `~/.devsolux/remote`.
+
+`credentials.json`, `state`, and `.profile.lock` are reserved and cannot be explicit
+configuration filenames. Do not put the config in a normal project directory:
+its parent becomes private application storage and must meet the requirements below.
+Project roots cannot contain or be inside that directory.
+
+Global CLI options precede the command:
+
+```bash
+node dist/remote.mjs --config /absolute/private/policy.json init --allow-write
+node dist/remote.mjs --config /absolute/private/policy.json project list
+```
+
+A missing default config starts MCP with no file or remote access. A missing explicit
+config fails startup; `init` can create it. Malformed or unsafe existing files fail.
+
+## Complete configuration example
+
+This file contains connection coordinates and credential names, never secrets:
+
+```json
+{
+  "roots": [],
+  "allowWrite": true,
+  "allowExec": false,
+  "maxFileBytes": 1048576,
+  "maxOutputBytes": 65536,
+  "maxSyncFiles": 2000,
+  "maxSyncBytes": 67108864,
+  "remoteTimeoutMs": 60000,
+  "remotes": {
+    "website-origin": {
+      "type": "github",
+      "owner": "YOUR_ACCOUNT",
+      "repo": "YOUR_REPOSITORY",
+      "branch": "main",
+      "credential": "github-main"
+    },
+    "assets-origin": {
+      "type": "s3",
+      "bucket": "example-assets",
+      "region": "us-east-1",
+      "prefix": "public",
+      "credential": "assets-key"
+    }
+  },
+  "projects": {
+    "website": {
+      "localPath": "/absolute/path/to/website",
+      "remote": "website-origin",
+      "allowPull": true,
+      "allowPush": true,
+      "exclude": ["dist/", "coverage/", "*.tmp"]
+    },
+    "assets": {
+      "localPath": "/absolute/path/to/assets",
+      "remote": "assets-origin",
+      "allowPull": true,
+      "allowPush": false
+    }
+  }
+}
+```
+
+Every `localPath` must already exist as a directory. Startup canonicalizes it and
+adds it to approved roots once, including when it also appears in `roots`.
+Each project references an existing remote. Up to 128 projects and 128 remotes
+are accepted, subject to the 64 KiB configuration-file limit.
+
+Names contain 1–64 ASCII letters, digits, underscores, or hyphens, starting with
+a letter or digit. JavaScript prototype names and Windows device names are
+reserved. There is no global active project.
+
+### Permissions
+
+| Capability | Required configuration |
+| --- | --- |
+| Local reads | Approved root and outside private storage |
+| Local mutations | Approved path plus `allowWrite: true`; private storage/runtime remain protected |
+| Remote list, text preview, status | Configured project/remote and matching credential |
+| Push preview/apply | Project `allowPush: true` |
+| Pull preview/apply | Global `allowWrite: true` and project `allowPull` is not `false` |
+| Process tools | Global `allowExec: true`, plus approved initial cwd |
+
+`allowPull` defaults to true; `allowPush` defaults to false. Directional previews
+require the same permissions as applying that direction. Read-only projects can
+still use status and remote reads. `allowWrite` does not grant push or constrain
+an execution-enabled program's ordinary OS authority.
+
+Policy, remote, and project changes require restarting the host's MCP server.
+Each CLI invocation reads a new policy. Credentials are read for each new provider
+connection; in-flight requests may retain their previous credential. Changing a
+project/remote definition resets comparison against its prior baseline.
+
+## Operator commands
+
+```bash
+node dist/remote.mjs remote add website-origin < github-remote.json
+node dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
+node dist/remote.mjs remote list
+node dist/remote.mjs project list
+node dist/remote.mjs credential list
+```
+
+`remote add` reads one nonsecret definition object from stdin. `project add` takes
+an existing absolute directory, remote name, and optional push grant; it sets
+`allowPull: true`. Add commands reject duplicate names. Edit `config.json`
+deliberately to change existing definitions, exclusions, or permissions.
+
+`credential set NAME` creates or replaces a named credential from stdin.
+`credential remove NAME` removes it even when configuration references it; future
+connections fail until a matching credential is restored. `credential list`
+returns names and types only. No MCP tool exposes these administrative operations.
+
+## Provider and credential examples
+
+Keep each nonsecret remote definition separate from its private credential object.
+Replace the example hosts, accounts, paths, secrets, and SFTP fingerprint before
+connecting. Import credentials through a password-manager pipe or a private UTF-8
+file. In POSIX shells:
+
+```bash
+node dist/remote.mjs credential set NAME < /private/path/credential.json
+```
+
+On Windows, `cmd.exe` supports equivalent redirection, including from PowerShell:
+
+```powershell
+cmd /d /c "node dist\remote.mjs credential set NAME < C:\Private\credential.json"
+```
+
+Quote actual paths that contain spaces. PowerShell 7 also supports a UTF-8 text pipe:
+
+```powershell
+Get-Content -Raw -Encoding utf8 C:\Private\credential.json | node dist/remote.mjs credential set NAME
+```
+
+Remove temporary imports after use. Do not put real secrets in command arguments,
+shell literals stored in history, chat prompts, or source control. Interactive TTY
+input is refused to avoid echoing a secret. Credential stdin is bounded to 256 KiB;
+remote-definition stdin to 64 KiB. Errors do not repeat submitted values.
+
+### FTP with explicit TLS (FTPS)
+
+Definition for `remote add hosting`:
+
+```json
+{
+  "type": "ftp",
+  "host": "ftp.example.com",
+  "port": 21,
+  "root": "/public_html",
+  "secure": true,
+  "credential": "hosting-login"
+}
+```
+
+Credential for `credential set hosting-login`:
+
+```json
+{
+  "type": "ftp",
+  "username": "deployment-user",
+  "password": "REPLACE_WITH_PASSWORD"
+}
+```
+
+Omitting `secure` enables explicit TLS. Certificates are verified and TLS 1.2 or
+later is required. For implicit TLS, use `"secure": "implicit"` and the server's
+port, commonly 990. Plain FTP requires both `"secure": false` and
+`"allowInsecure": true`; it exposes authentication and file traffic to the network.
+There is no option to bypass certificate verification.
+
+Roots are absolute POSIX paths. Restrict the server account itself to the intended
+directory: FTP has no portable realpath/lstat equivalent, so directory isolation
+depends on trustworthy listing/PWD behavior and server-side permissions.
+
+### SFTP
+
+Definition for `remote add staging`:
+
+```json
+{
+  "type": "sftp",
+  "host": "sftp.example.com",
+  "port": 22,
+  "root": "/srv/staging",
+  "hostKeySha256": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "credential": "staging-ssh"
+}
+```
+
+The all-zero digest above demonstrates the format; it is **not your server's key**.
+Obtain the actual fingerprint through a trusted administrator or another authenticated
+source. The accepted format is `SHA256:` plus canonical Base64 for 32 bytes,
+with an optional trailing `=`. There is no accept-any-host-key mode.
+
+Choose exactly one credential method. Password:
+
+```json
+{
+  "type": "sftp",
+  "username": "deployment-user",
+  "password": "REPLACE_WITH_PASSWORD"
+}
+```
+
+Or actual PEM/OpenSSH private-key contents:
+
+```json
+{
+  "type": "sftp",
+  "username": "deployment-user",
+  "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nREPLACE_WITH_ACTUAL_KEY_CONTENTS\n-----END OPENSSH PRIVATE KEY-----",
+  "passphrase": "REPLACE_WITH_KEY_PASSPHRASE"
+}
+```
+
+Omit `passphrase` for an unencrypted key. There is no SSH-agent or arbitrary key-file
+fallback. Replacing existing files requires the server's
+`posix-rename@openssh.com` extension. Unsupported overwrites fail instead of falling
+back to delete/reupload; creation can work without that extension.
+
+### Amazon S3 and compatible storage
+
+Definition for `remote add assets-origin`:
+
+```json
+{
+  "type": "s3",
+  "bucket": "example-assets",
+  "region": "us-east-1",
+  "prefix": "public",
+  "credential": "assets-key"
+}
+```
+
+Credential for `credential set assets-key`:
+
+```json
+{
+  "type": "s3",
+  "accessKeyId": "REPLACE_WITH_ACCESS_KEY_ID",
+  "secretAccessKey": "REPLACE_WITH_SECRET_ACCESS_KEY"
+}
+```
+
+Add `sessionToken` for temporary credentials. The adapter uses this named store
+and does not fall back to AWS profiles, metadata, or an ambient credential chain.
+For compatible storage, supply its endpoint/addressing options:
+
+```json
+{
+  "type": "s3",
+  "bucket": "example-assets",
+  "region": "auto",
+  "prefix": "public",
+  "endpoint": "https://objects.example.com",
+  "forcePathStyle": true,
+  "credential": "assets-key"
+}
+```
+
+Endpoints require HTTPS unless `allowInsecure: true` explicitly permits HTTP.
+URL credentials, query strings, and fragments are forbidden. Scope provider
+permissions to the intended bucket/prefix for listing/reading and, when needed,
+object writes. The application does not require delete permission.
+
+`AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3`, and endpoint settings in shared AWS
+profiles are ignored. Declare a custom endpoint in this Remote MCP definition;
+ambient AWS configuration cannot replace the destination or bypass its HTTPS
+requirement. An omitted endpoint uses the SDK's AWS endpoint for the declared
+bucket and region.
+
+Compatible services must honor conditional reads/writes (`If-Match` and
+`If-None-Match` as applicable). Rejected preconditions never cause an unconditional
+overwrite fallback. Prefixes are relative POSIX paths; omit the field or use an
+empty string for the bucket root.
+
+### GitHub
+
+Definition for `remote add website-origin`:
+
+```json
+{
+  "type": "github",
+  "owner": "YOUR_ACCOUNT",
+  "repo": "YOUR_REPOSITORY",
+  "branch": "main",
+  "prefix": "website",
+  "credential": "github-main"
+}
+```
+
+Credential for `credential set github-main`:
+
+```json
+{
+  "type": "github",
+  "token": "REPLACE_WITH_GITHUB_TOKEN"
+}
+```
+
+Omit `prefix` for the repository root. The repository/branch must already exist;
+this tool does not initialize empty repositories or create branches. For Enterprise,
+`apiUrl` can select a base such as `https://github.example.com/api/v3`. Redirects
+are refused and credentials never enter the URL.
+
+Fine-grained tokens need repository Contents read permission for reading and
+write permission for Git database writes. Repository/branch rules still apply.
+Push creates a single commit with the Git database API and updates the existing
+branch with `force: false`; it does not run local Git or create a pull request.
+See [sync behavior](sync.md) for the force-rewind concurrency limitation. Disable
+force pushes on the target branch when possible.
+
+## Limits and environment overrides
+
+Unknown config fields and unknown `REMOTE_MCP_*` names fail startup. Scalar env
+values override file values only after the complete file passes validation.
+Hosts may sanitize env; the private file is the stable setup mechanism.
+
+| JSON field | Environment variable | Default | Accepted values |
+| --- | --- | --- | --- |
+| `roots` | `REMOTE_MCP_ROOTS` | `[]` | 0–16 existing absolute directories in the file; an explicitly set env JSON array must have 1–16 |
+| `allowWrite` | `REMOTE_MCP_ALLOW_WRITE` | `false` | JSON boolean; env exactly `true` or `false` |
+| `allowExec` | `REMOTE_MCP_ALLOW_EXEC` | `false` | JSON boolean; env exactly `true` or `false` |
+| `maxFileBytes` | `REMOTE_MCP_MAX_FILE_BYTES` | 1,048,576 | 1,024–16,777,216 bytes |
+| `maxOutputBytes` | `REMOTE_MCP_MAX_OUTPUT_BYTES` | 65,536 | 1,024–1,048,576 bytes |
+| `maxProcesses` | `REMOTE_MCP_MAX_PROCESSES` | 8 | 1–32 active and separately retained completed sessions |
+| `maxProcessRuntimeMs` | `REMOTE_MCP_MAX_PROCESS_RUNTIME_MS` | 300,000 | 1,000–3,600,000 ms |
+| `maxSyncFiles` | `REMOTE_MCP_MAX_SYNC_FILES` | 2,000 | 1–100,000 |
+| `maxSyncBytes` | `REMOTE_MCP_MAX_SYNC_BYTES` | 67,108,864 | 1,024–536,870,912 bytes per bounded snapshot/result |
+| `remoteTimeoutMs` | `REMOTE_MCP_REMOTE_TIMEOUT_MS` | 60,000 | 1,000–600,000 ms for each complete status, preview or apply; exceeding it reports `IO_ERROR` |
+
+`remotes` and `projects` are file-only settings. Project `exclude` accepts up to
+128 relative POSIX ignore patterns, each at most 4,096 characters without parent
+traversal. Remote provider scan limits can be reached before excludes are applied;
+use a narrower root/prefix for large stores. Search remains bounded to 10,000
+examined entries and a cooperative 5-second deadline.
+
+For local-only work, configure `roots` and write/exec flags; keep remotes/projects
+empty. No credential or network connection is required.
+
+## Private storage and recovery
+
+Private directories/files are created with POSIX mode `0700`/`0600`. Windows uses
+a protected directory ACL owned by the current user with only that user and SYSTEM
+allowed FullControl. New files receive explicit private ACLs. An editor's replacement
+file may inherit only those same two identities from the separately verified parent;
+foreign or broader access is rejected. Windows does not rely on `chmod` semantics.
+Built-in Windows PowerShell 5.1 must be available.
+
+Existing unsafe permissions/ownership, symlink/junction ancestry, Windows reparse
+points, and multiply hardlinked private files fail instead of being repaired
+silently. This is a **plaintext** secret store, not encryption or a keychain. It
+cannot protect against the same OS user, administrators/SYSTEM, backups, malware,
+or explicitly enabled process tools. Use a dedicated OS identity and restricted
+provider credentials when those boundaries matter.
+
+Config is bounded to 64 KiB, credentials to 1 MiB, and each baseline to 16 MiB.
+Updates use private temporary files, fsync, and atomic replacement. A crashed update
+can leave `.profile.lock`; remove a stale lock only after establishing that no
+corresponding update is running. The lock records its process ID, and the conflict
+error says whether that process is still running. Private JSON and stdin JSON may
+start with a UTF-8 byte-order mark, as Windows PowerShell 5.1 writes. Malformed data fails closed; restore a trusted
+backup or repair it through an operator-controlled workflow. Windows/macOS execution
+and Windows ACL behavior still require release-platform verification; see
+[verification](verification.md).
+
+## Primary references
+
+- [Microsoft ACL control](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/set-acl?view=powershell-5.1)
+- [basic-ftp](https://github.com/patrickjuchli/basic-ftp/blob/master/README.md)
+- [ssh2 authentication and host verification](https://github.com/mscdex/ssh2/blob/master/README.md)
+- [ssh2 SFTP extensions](https://github.com/mscdex/ssh2/blob/master/SFTP.md)
+- [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+- [AWS endpoint overrides and precedence](https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html)
+- [GitHub refs and token permissions](https://docs.github.com/en/rest/git/refs)
