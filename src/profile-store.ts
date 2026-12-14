@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
@@ -7,6 +6,7 @@ import path from 'node:path';
 import { checkCancelled, RemoteError, errorCode } from './errors.js';
 import type { Credential } from './remote/types.js';
 import { CredentialStoreError, defaultKeyProtector, PRODUCTION_BACKENDS, type KeyProtector, type ProtectorStatus } from './secure-store.js';
+import { windowsAcl } from './windows-acl.js';
 
 /** Names inside a Remote MCP home that are private storage, never a configuration file. */
 export const RESERVED_PRIVATE_NAMES: readonly string[] = Object.freeze(['credentials.vault.json', 'vault.key.dpapi.json', 'state', '.profile.lock']);
@@ -84,109 +84,6 @@ async function assertNoLinks(input: string): Promise<void> {
     }
   }
 }
-
-// Fixed PowerShell source, invoked by absolute system path without a shell. Only
-// paths/actions enter its stdin; credential contents never enter a subprocess.
-// Windows PowerShell 5.1 uses the built-in .NET Framework file ACL APIs.
-const WINDOWS_ACL_SCRIPT = String.raw`
-$ErrorActionPreference = 'Stop'
-try {
-  # Node writes UTF-8 bytes even when Windows uses a different console code page.
-  # Decode the redirected stream explicitly; never change the caller's console.
-  $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)
-  try { $request = Microsoft.PowerShell.Utility\ConvertFrom-Json ($reader.ReadToEnd()) }
-  finally { $reader.Dispose() }
-  $target = [IO.Path]::GetFullPath([string]$request.path)
-  $cursor = $target
-  while ($cursor) {
-    $attributes = [IO.File]::GetAttributes($cursor)
-    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
-    $parent = [IO.Path]::GetDirectoryName($cursor)
-    if ($parent -eq $cursor) { break }
-    $cursor = $parent
-  }
-  if ($request.action -eq 'ssh-key') {
-    # OpenSSH for Windows: the key belongs to this user, SYSTEM or Administrators, and only they are granted access.
-    if (-not [IO.File]::Exists($target)) { throw 'file' }
-    $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
-    $keyAcl = [IO.File]::GetAccessControl($target)
-    if ($trusted -notcontains $keyAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw 'owner' }
-    foreach ($rule in $keyAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-      if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and $trusted -notcontains $rule.IdentityReference.Value) { throw 'principal' }
-    }
-    [Console]::Out.Write('ok')
-    exit 0
-  }
-  $directory = [IO.Directory]::Exists($target)
-  $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-  $inherit = [Security.AccessControl.InheritanceFlags]::None
-  if ($directory) { $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
-  if ($request.action -eq 'protect') {
-    if ($directory) { $acl = [Security.AccessControl.DirectorySecurity]::new() }
-    else { $acl = [Security.AccessControl.FileSecurity]::new() }
-    $acl.SetOwner($user)
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($identity in @($user, $system)) {
-      $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
-      $acl.AddAccessRule($rule)
-    }
-    if ($directory) { [IO.Directory]::SetAccessControl($target, $acl) }
-    else { [IO.File]::SetAccessControl($target, $acl) }
-  }
-  if ($directory) { $acl = [IO.Directory]::GetAccessControl($target) }
-  else { $acl = [IO.File]::GetAccessControl($target) }
-  if ($directory -and -not $acl.AreAccessRulesProtected) { throw 'inheritance' }
-  # Files an elevated administrator creates (an editor's atomic save, for example) are owned by
-  # BUILTIN\Administrators, Windows' default owner for such tokens. Administrators may take ownership of any
-  # file anyway, so, as OpenSSH for Windows does, that owner is trusted; who may access the data is still
-  # limited to exactly this user and SYSTEM by the rules below.
-  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne $user.Value -and $owner -ne 'S-1-5-32-544') { throw 'owner' }
-  $seenUser = $false
-  $seenSystem = $false
-  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-    if (($directory -and $rule.IsInherited) -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rule.InheritanceFlags -ne $inherit -or $rule.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) { throw 'rule' }
-    if ($rule.IdentityReference.Value -eq $user.Value) { $seenUser = $true }
-    if ($rule.IdentityReference.Value -eq $system.Value) { $seenSystem = $true }
-    if ($rule.IdentityReference.Value -ne $user.Value -and $rule.IdentityReference.Value -ne $system.Value) { throw 'principal' }
-  }
-  if (-not $seenUser -or -not $seenSystem) { throw 'missing rule' }
-  [Console]::Out.Write('ok')
-} catch { exit 1 }
-`;
-
-/** Windows PowerShell 5.1 starts in about a second, but much later on a loaded machine; same bound as the OS store helpers. */
-const WINDOWS_ACL_TIMEOUT_MS = 30_000;
-
-async function windowsAcl(target: string, action: 'protect' | 'verify' | 'ssh-key'): Promise<void> {
-  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
-  if (!path.win32.isAbsolute(systemRoot) || systemRoot.startsWith('\\\\') || systemRoot.includes('\0')) {
-    throw new RemoteError('ACCESS_DENIED', 'A trusted Windows system directory is required to verify private storage ACLs.');
-  }
-  const powershellDirectory = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
-  const executable = path.win32.join(powershellDirectory, 'powershell.exe');
-  await new Promise<void>((resolve, reject) => {
-    const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_ACL_SCRIPT, 'utf16le').toString('base64')], {
-      windowsHide: true, timeout: WINDOWS_ACL_TIMEOUT_MS, maxBuffer: 4096,
-      env: { SystemRoot: systemRoot, WINDIR: systemRoot, PSModulePath: path.win32.join(powershellDirectory, 'Modules') },
-    }, (error, stdout) => {
-      if (error !== null && error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-        // Fails closed, but not as an ACL verdict: a busy machine can delay PowerShell's start.
-        reject(new RemoteError('IO_ERROR', `Windows PowerShell did not finish checking private storage permissions within ${WINDOWS_ACL_TIMEOUT_MS / 1000} seconds. Retry; nothing was changed.`));
-      } else if (error || stdout.trim() !== 'ok') {
-        reject(new RemoteError('ACCESS_DENIED', action === 'ssh-key'
-          ? 'The SSH private key file must be owned by you, SYSTEM or Administrators and grant access to no one else, as OpenSSH for Windows requires. Fix it with icacls or recreate the key with ssh-keygen.'
-          : 'Private storage requires a protected Windows ACL owned by this user (or by Administrators, for files an elevated administrator created), granting access only to this user and SYSTEM.'));
-      } else resolve();
-    });
-    child.stdin?.on('error', () => { /* The bounded child completion reports failure. */ });
-    child.stdin?.end(JSON.stringify({ path: target, action }));
-  });
-}
-
-/** Applies OpenSSH for Windows' private-key ACL rule through the same fixed PowerShell script. */
-export async function verifyWindowsKeyFile(target: string): Promise<void> { await windowsAcl(target, 'ssh-key'); }
 
 function assertPrivateInfo(info: Stats, directory: boolean): void {
   if (info.isSymbolicLink() || (directory ? !info.isDirectory() : !info.isFile()) || (!directory && info.nlink !== 1)) {
@@ -344,8 +241,8 @@ async function lockConflict(lockPath: string): Promise<RemoteError> {
 }
 
 /**
- * How long a second operation waits for a busy private lock before reporting a conflict. On Windows every private
- * file step inside a locked section runs a PowerShell ACL check, so a normal section can take several seconds.
+ * How long a second operation waits for a busy private lock before reporting a conflict. On Windows a locked section
+ * can take several seconds while the ACL checker starts, or when checks have fallen back to one process each.
  */
 const LOCK_WAIT_MS = process.platform === 'win32' ? 30_000 : 5_000;
 

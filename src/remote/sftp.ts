@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { abortError, errorCode, RemoteError } from '../errors.js';
-import { verifyWindowsKeyFile } from '../profile-store.js';
+import { verifyWindowsKeyFile } from '../windows-acl.js';
 import { identityDigest } from './identity.js';
 import { validateRemotePath, validateRemoteRoot } from './paths.js';
 import { resolvePrivateKeyPath } from './ssh-key-path.js';

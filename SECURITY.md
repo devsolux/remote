@@ -58,6 +58,14 @@ Windows, that owner is trusted, since administrators can take ownership of any
 file. Access is still limited to this user and SYSTEM. `chmod` is not treated as
 Windows confidentiality protection.
 
+These checks run in one long-lived Windows PowerShell process per Remote MCP
+process, started on first use with a fixed script, a minimal environment and
+`System32` as its working directory, and stopped after 30 idle seconds. Only paths
+and actions cross its stdin, and only an explicit `ok` for the request just sent
+passes. If it stops answering, exits or answers out of turn, it is stopped and
+never used again by that Remote MCP process; each check then runs in its own
+PowerShell process, as earlier versions did. Every other outcome refuses the path.
+
 Existing unsafe permissions are rejected, not silently broadened or repaired.
 Private paths reject symlink/junction ancestry, Windows reparse points, and
 multiply hardlinked files. Bounded reads check file identity; updates use an

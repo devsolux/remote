@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Windows private storage is no longer slow. Each private file step needs an ACL
+  check, and each check used to start Windows PowerShell (about a second; a JSON
+  write runs about 7 checks). One PowerShell process now answers all checks of a
+  Remote MCP process: it starts on first use, answers each later check in
+  milliseconds and stops after 30 idle seconds. The checks themselves are
+  unchanged, except that an unknown action is now refused.
+  - Only an explicit `ok` for the request just sent passes. A checker that stops
+    answering, exits or answers out of turn is stopped and not used again; each
+    check then runs in its own PowerShell process, as before.
+  - The checker runs in `System32`, so it never holds a user or project folder
+    open.
+  - The ACL code moved from `src/profile-store.ts` to `src/windows-acl.ts`, with
+    tests that run its client against a fake checker on every platform.
+  - Not yet run on Windows.
+
 ## 2.2.0 — 2026-12-14
 
 Fixes for the Windows failures found in 2.1.0, and local-only verification. The

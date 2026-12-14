@@ -20,6 +20,7 @@ multi-package deployment framework.
 | `src/config.ts` | Strict configuration, canonical project roots, limits, immutable policy |
 | `src/profile-store.ts` | Home selection, private JSON I/O, atomic replacement, locks, the encrypted credential vault |
 | `src/secure-store.ts` | OS key protectors (macOS Keychain, Secret Service, Windows DPAPI) that hold only the per-home vault key |
+| `src/windows-acl.ts` | Windows private storage ACL checks: one long-lived PowerShell checker per process, with a one-process-per-check fallback |
 | `src/subprocess.ts` | Internal helper runner: no shell, fixed executable, constructed environment, stdin input, bounded output, deadlines |
 | `src/admin-cli.ts` | Trusted initialization, project/remote registration, stdin-only credential management, `doctor` dispatch |
 | `src/doctor.ts` | Nonsecret runtime, credential-store, GitHub CLI, SSH agent and per-remote diagnostics |
