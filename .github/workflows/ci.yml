@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # Lifecycle scripts stay disabled, as in `make setup`.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # macOS runs the real Keychain test in a throwaway keychain file; Windows runs the real DPAPI test.
+      # The Linux Secret Service test is opt-in (TEST_SECRET_SERVICE=1) because it needs an unlocked keyring.
+      - run: npm run check
