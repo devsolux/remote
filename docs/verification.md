@@ -1,6 +1,6 @@
 # Verification record
 
-## Unreleased: plugin moved into `plugin/` (2026-12-14)
+## 2.1.0: plugin moved into `plugin/` (2026-12-14)
 
 On macOS 27.2.1 ARM64 with Node 24.24.0, after the host manifests, the bundle and
 copies of `LICENSE` and `NOTICE` moved into `plugin/` and both marketplaces were
@@ -25,9 +25,21 @@ against a local clone carrying the uncommitted change:
 | Cached runtime | `dist/remote.mjs --version` prints `Remote MCP 2.0.0`; SHA-256 equals `plugin/dist/remote.mjs` |
 | `claude mcp list` | `plugin:remote:remote` started with `node <clone>/plugin/dist/remote.mjs`: **Connected**. For a directory marketplace, Claude Code ran the plugin from its source folder |
 
-The GitHub route (`claude plugin marketplace add devsolux/remote`) was not run
-against this layout, because the change was not pushed when this was recorded.
+**Claude Code install from GitHub.** After the move was pushed as `0f590a5`, the
+same isolated setup ran `claude plugin marketplace add devsolux/remote` against
+github.com. The marketplace clone was at `0f590a5`, `claude plugin install
+remote@devsolux-remote` installed it, and the plugin cache held the same 8 files
+(2.2 MB). `claude mcp list` reported the server started from the cached
+`dist/remote.mjs` as **Connected**; that runtime printed `Remote MCP 2.0.0` and
+matched the committed bundle's SHA-256. There was no `node_modules` anywhere in
+the configuration. The only `package.json` and lockfiles were the repository's own,
+inside the marketplace's git clone, where Claude Code installs nothing.
+
 Codex and Antigravity were not run (no `codex` or `agy` binary on this machine).
+
+**CI on `0f590a5`** (run 49303364774): `ubuntu-latest` passed, including the check
+that the committed generated files match a fresh build. The macOS and Windows jobs
+had not finished when this was recorded.
 
 ## Install from GitHub and first CI run (2026-12-14)
 
@@ -66,7 +78,7 @@ here. [Claude Code plugin loading](https://code.claude.com/docs/en/plugins/loadi
 | --- | --- |
 | `ubuntu-latest` | 1 failure: gh discovery modelled a minimal `PATH` as `/usr/bin:/bin`, where the image ships `gh` |
 | `macos-latest` (macOS 26 ARM64, Node 24.23.0) | 1 test cancelled at its 60 s timeout: the real SSH handshake test; 195 passed, including the real throwaway-keychain round trip |
-| `windows-latest` | Still running `npm run check` 19 minutes after it started, when this record was written (the job limit is 30 minutes); no result recorded |
+| `windows-latest` | **Cancelled at the 30-minute job limit** inside `npm run check`: 174 passed, 8 failed, 1 cancelled, 21 skipped. Failures: the real DPAPI round trip (the PowerShell helper exceeded its deadline); `doctor` reported `gh` as `refused`, not `found`; two GitHub CLI tests whose fixture `gh` sits in a temporary folder that the Windows location rule refuses; the MCP handshake test (`EBUSY` removing its folder while a child still held it); the MCP startup test and the editor-atomic-save test (private storage in a new folder failed the protected-ACL check); and the shared-destination sync test (a different rejection than `CONFLICT`). `mcp.test.js` never finished. Windows is not verified. |
 
 Commit `05c95de` replaces the minimal `PATH` with an empty directory and makes the
 SSH agent fixture fail fast with per-step diagnostics; both files pass locally.

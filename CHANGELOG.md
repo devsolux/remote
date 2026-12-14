@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 — 2026-12-14
+
+Installable straight from GitHub, with the plugin in its own `plugin/` folder.
+The tools, configuration and credentials are unchanged from 2.0.0.
+
+### Upgrading
+
+- A stdio client configured with the path to `dist/remote.mjs` in a clone of this
+  repository needs the new path, `plugin/dist/remote.mjs`. Plugin installs through
+  a marketplace need no change.
+
+### Known issues
+
+- The test suite does not pass on Windows yet. The first Windows CI run of the
+  2.0.0 code failed 8 tests and timed out in a ninth file: the DPAPI helper timed
+  out, private storage in a new folder failed the Windows ACL check, and a child
+  process still held a test folder at cleanup. Treat Windows as unverified.
+
+### Changes
 
 - The repository installs directly from GitHub: `claude plugin marketplace add
   devsolux/remote` and `codex plugin marketplace add devsolux/remote` get a working

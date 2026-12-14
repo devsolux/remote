@@ -1,6 +1,6 @@
 # Tool contracts
 
-Remote MCP 2.0.0 exposes 22 tools. Inputs are strict objects. Unknown fields, invalid types, and schema
+Remote MCP 2.1.0 exposes 22 tools. Inputs are strict objects. Unknown fields, invalid types, and schema
 limits are rejected. The MCP registry returns successful values both as text and
 as `structuredContent` with this envelope:
 

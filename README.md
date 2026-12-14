@@ -63,6 +63,11 @@ stdio MCP client.
 | An SSH agent (OpenSSH, or Pageant on Windows) | Optional: SFTP agent authentication |
 | An AWS CLI profile | Optional: S3 remotes on AWS endpoints |
 
+> [!WARNING]
+> Windows is not verified yet: the test suite does not pass on Windows CI. macOS
+> passes the full suite, and Linux passes it on CI. See the
+> [changelog](CHANGELOG.md) for the known issues.
+
 Local file tools work without any of the optional components, without a network
 connection and without a credential store.
 
@@ -75,7 +80,7 @@ step and no npm packages.
 
 | Host | Install source | Checked in this repository |
 | --- | --- | --- |
-| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add, install and MCP connection from a local clone |
+| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add from GitHub, install and MCP connection |
 | Codex CLI | `devsolux/remote` | 0.177.4: manifests, loader and command forms; GitHub sources follow OpenAI's documentation |
 | Codex in the ChatGPT desktop app | `devsolux/remote` | Manifests and catalog; desktop route not run |
 | Antigravity CLI 1.5.9+ | The `plugin/` folder of a clone or release | Portable manifest schema; CLI not run |
@@ -141,8 +146,7 @@ Any client that can start a local stdio server can run the bundle with Node.js.
 Clone the repository (or extract a release ZIP, below) and configure:
 
 - **Command:** the absolute path to your `node` executable
-- **Argument:** the absolute path to `plugin/dist/remote.mjs` (`dist/remote.mjs` in
-  the 2.0.0 release ZIP)
+- **Argument:** the absolute path to `plugin/dist/remote.mjs`
 
 For example, in DeepSeek Harness Desktop, add a server named `remote` with
 transport `stdio` in the MCP settings.
@@ -154,18 +158,17 @@ changes. For a fixed, checksum-verified version, use a
 [release](https://github.com/devsolux/remote/releases) ZIP:
 
 ```bash
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.0.0/remote-plugin-2.0.0.zip
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.0.0/remote-plugin-2.0.0.zip.sha256
-shasum -a 256 -c remote-plugin-2.0.0.zip.sha256
-unzip remote-plugin-2.0.0.zip
-claude plugin marketplace add ./remote-plugin-2.0.0
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.1.0/remote-plugin-2.1.0.zip
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.1.0/remote-plugin-2.1.0.zip.sha256
+shasum -a 256 -c remote-plugin-2.1.0.zip.sha256
+unzip remote-plugin-2.1.0.zip
+claude plugin marketplace add ./remote-plugin-2.1.0
 ```
 
-Keep the extracted folder in place. Codex registers it the same way
-(`codex plugin marketplace add ./remote-plugin-2.0.0`). The 2.0.0 ZIP keeps the
-plugin, including `dist/remote.mjs`, at the top level of the extracted folder, so
-Antigravity installs it with `agy plugin install ./remote-plugin-2.0.0`. Later
-releases use the repository's layout, with the plugin in `plugin/`.
+Keep the extracted folder in place. It has the repository's layout, so Codex
+registers it the same way (`codex plugin marketplace add ./remote-plugin-2.1.0`)
+and Antigravity installs its plugin folder
+(`agy plugin install ./remote-plugin-2.1.0/plugin`).
 
 ## Quick start
 
@@ -182,8 +185,8 @@ cd remote
 node plugin/dist/remote.mjs --version
 ```
 
-The examples below run from this directory. From an extracted 2.0.0 release ZIP,
-run `node dist/remote.mjs` instead.
+The examples below run from this directory. An extracted release ZIP works the
+same way.
 
 ### 2. Create the configuration
 
