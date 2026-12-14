@@ -1,6 +1,6 @@
 # Verification record
 
-## Unreleased: bughunter Node.js white-box review (2026-12-14)
+## 2.4.0: bughunter Node.js white-box review (2026-12-14)
 
 The bughunter `hunt-nodejs` classes were applied to the source as a white-box review
 (the skill targets live web services; nothing was sent to any network target). On
@@ -21,9 +21,10 @@ macOS 27.2.1 ARM64 with Node 24.24.0:
 | --- | --- |
 | New tests | `workspace.test.ts` (names, content detection incl. BOM, PuTTY and PGP, and non-keys such as public keys, certificates and quoted headers), `sync.test.ts` (keys on one or both sides reported as `private_key`, never transferred, absent from the baseline, refused by `remote_read_file`, no key bytes in the plan), `files.test.ts` (new MCP definition paths in any case; macOS case and NFD folding as a pure check on every OS and as a real `.AWS` folder on macOS) |
 | `make ci` and `make security` | Both exit 0: **219 tests: 211 passed, 0 failed, 8 skipped** (the same 8 platform cases); `SOURCE-MANIFEST.json` current |
+| Release 2.4.0 (after the version bump) | `make ci` exit 0 with the same totals; `node plugin/dist/remote.mjs --version` prints `Remote MCP 2.4.0`; `make dist` built `.build/remote-plugin-2.4.0.zip` with 23 files and its SHA-256 sidecar verified with `shasum -a 256 -c` |
 | Mutation checks | Disabling content detection (2 failures), removing the new names (1) or extensions (1), the `remote_read_file` refusal (1), the MCP definition rule (1) or the macOS folding (1) each failed tests. A redundant step that dropped key paths from both snapshots changed no outcome, so it was removed instead of kept untested |
 
-## Unreleased: README deployment examples, public key refusal (2026-12-14)
+## 2.4.0: README deployment examples, public key refusal (2026-12-14)
 
 The README's two deployment examples (GitHub branch deployer with SFTP, GitHub
 release deployer with FTPS) were checked with the 2.3.0 bundle on macOS against a

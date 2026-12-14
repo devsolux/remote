@@ -160,17 +160,17 @@ changes. For a fixed, checksum-verified version, use a
 [release](https://github.com/devsolux/remote/releases) ZIP:
 
 ```bash
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.3.0/remote-plugin-2.3.0.zip
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.3.0/remote-plugin-2.3.0.zip.sha256
-shasum -a 256 -c remote-plugin-2.3.0.zip.sha256
-unzip remote-plugin-2.3.0.zip
-claude plugin marketplace add ./remote-plugin-2.3.0
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.4.0/remote-plugin-2.4.0.zip
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.4.0/remote-plugin-2.4.0.zip.sha256
+shasum -a 256 -c remote-plugin-2.4.0.zip.sha256
+unzip remote-plugin-2.4.0.zip
+claude plugin marketplace add ./remote-plugin-2.4.0
 ```
 
 Keep the extracted folder in place. It has the repository's layout, so Codex
-registers it the same way (`codex plugin marketplace add ./remote-plugin-2.3.0`)
+registers it the same way (`codex plugin marketplace add ./remote-plugin-2.4.0`)
 and Antigravity installs its plugin folder
-(`agy plugin install ./remote-plugin-2.3.0/plugin`).
+(`agy plugin install ./remote-plugin-2.4.0/plugin`).
 
 ## Quick start
 

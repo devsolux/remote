@@ -1,11 +1,23 @@
 # Changelog
 
-## Unreleased
+## 2.4.0 — 2026-12-14
 
-Security fixes from a white-box review using the bughunter Node.js hunting
-classes (prototype pollution, command injection, path traversal and `/proc`
-reads, template injection). No prototype pollution, shell injection or
-template sinks were found; these gaps were:
+Security fixes for sync and file tools, a clearer error for a public key used as
+`privateKeyPath`, and README deployment examples. Configuration and credentials
+are unchanged from 2.3.0; `project_status` and sync plans can now report the
+status `private_key`.
+
+### Known issues
+
+- Windows is still unverified: neither the 2.2.0 and 2.3.0 Windows changes nor
+  this release has run on Windows.
+
+### Security fixes
+
+From a white-box review using the bughunter Node.js hunting classes (prototype
+pollution, command injection, path traversal and `/proc` reads, template
+injection). No prototype pollution, shell injection or template sinks were
+found; these gaps were:
 
 - Sync now excludes private keys by **content** as well as by name. A file that
   starts with a PEM `PRIVATE KEY` header or a PuTTY key header, under any name
@@ -24,6 +36,8 @@ template sinks were found; these gaps were:
   files now ignore letter case and Unicode form, as macOS volumes do by default.
   A credential folder created after startup with other letter case (`~/.AWS`)
   was readable by file tools until the next restart.
+
+### Other changes
 
 - SFTP `privateKeyPath` now refuses a public key with the fix instead of a
   misleading error. A path ending in `.pub` is refused when the remote is added

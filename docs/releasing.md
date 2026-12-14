@@ -1,7 +1,7 @@
 # Release procedure
 
 The project is prepared for `github.com/devsolux/remote`, marketplace
-`devsolux-remote`, plugin `remote`, version `2.3.0`. Preparing/testing this archive
+`devsolux-remote`, plugin `remote`, version `2.4.0`. Preparing/testing this archive
 does not publish GitHub or npm content, create a tag, or install a plugin into
 any account.
 
