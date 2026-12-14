@@ -24,6 +24,7 @@ stdio MCP client.
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Daily use](#daily-use)
+- [Deployment examples](#deployment-examples)
 - [Providers and authentication](#providers-and-authentication)
 - [MCP tools](#mcp-tools)
 - [Security model](#security-model)
@@ -303,6 +304,214 @@ node plugin/dist/remote.mjs push assets
 Status and planning read bounded remote file contents to compare hashes, so they
 cost network traffic. See [synchronization](docs/sync.md) for first-sync
 conflicts, ignore rules, binary files and provider guarantees.
+
+## Deployment examples
+
+Two complete setups that deploy one build folder to GitHub and to your own
+server. Each destination is its own project with its own permissions, baseline
+and preview, and two projects may share a local folder. Replace the placeholders
+(`YOUR_ACCOUNT`, repository names, hosts, paths and the host-key fingerprint)
+with your own values. Both examples assume [Quick start](#quick-start) steps 1
+and 2 and run from the cloned repository.
+
+### Example 1: website to a GitHub branch and an SFTP server
+
+A static site builds into `/absolute/path/to/site/public`. Every deploy commits
+that folder to `docs/` on the `main` branch, which GitHub Pages serves (Settings →
+Pages → *Deploy from a branch*, `main`, `/docs`), and uploads it to a web server
+over SFTP with the key in your SSH agent or a key file.
+
+`site-pages.json`, the GitHub branch deployer:
+
+```json
+{
+  "type": "github",
+  "deploy": "branch",
+  "owner": "YOUR_ACCOUNT",
+  "repo": "YOUR_SITE_REPOSITORY",
+  "branch": "main",
+  "prefix": "docs"
+}
+```
+
+`site-server.json`, SFTP authenticated by your SSH agent:
+
+```json
+{
+  "type": "sftp",
+  "host": "www.example.com",
+  "port": 22,
+  "root": "/var/www/site",
+  "hostKeySha256": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "auth": "agent",
+  "username": "deploy"
+}
+```
+
+To sign in with a key file instead of the agent, write `site-server.json` with
+`privateKeyPath`:
+
+```json
+{
+  "type": "sftp",
+  "host": "www.example.com",
+  "port": 22,
+  "root": "/var/www/site",
+  "hostKeySha256": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "auth": "privateKeyPath",
+  "username": "deploy",
+  "privateKeyPath": "~/.ssh/app_ed25519"
+}
+```
+
+`privateKeyPath` names the **private** key. `ssh-keygen` writes it without an
+extension and its public half beside it as `~/.ssh/app_ed25519.pub`, which goes
+on the server; a `.pub` path is refused. If you need a new key:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/app_ed25519 -C "site deploy"
+ssh-copy-id -i ~/.ssh/app_ed25519.pub deploy@www.example.com
+```
+
+Press Enter at the passphrase prompts: a key file must be unencrypted and
+readable only by you (`chmod 600 ~/.ssh/app_ed25519`, which `ssh-keygen`
+already sets). For a passphrase-protected key, load it with `ssh-add` and keep
+`"auth": "agent"`. Without `ssh-copy-id` (as on Windows), append the `.pub`
+line to `~/.ssh/authorized_keys` of the `deploy` account on the server. The
+same `~/.ssh/app_ed25519` form works on Windows, as does
+`C:/Users/you/.ssh/app_ed25519`.
+
+Register both destinations once:
+
+```bash
+gh auth login --hostname github.com
+ssh-add -l   # agent only: lists the keys your agent holds
+node plugin/dist/remote.mjs remote add site-pages < site-pages.json
+node plugin/dist/remote.mjs remote add site-server < site-server.json
+node plugin/dist/remote.mjs project add site-pages --local /absolute/path/to/site/public --remote site-pages --allow-push
+node plugin/dist/remote.mjs project add site-server --local /absolute/path/to/site/public --remote site-server --allow-push
+node plugin/dist/remote.mjs doctor
+```
+
+After each build, preview every destination, review it, then apply:
+
+```bash
+node plugin/dist/remote.mjs push site-pages
+node plugin/dist/remote.mjs push site-pages --apply --message "Deploy website"
+node plugin/dist/remote.mjs push site-server
+node plugin/dist/remote.mjs push site-server --apply
+```
+
+- **GitHub:** the repository and branch must exist. Each apply is one non-force
+  commit that changes only `docs/`. If branch rules on `main` refuse direct
+  commits, the push stops with that rule; point `branch` at another existing
+  branch that allows them. Without GitHub CLI, add a saved token as in
+  [Quick start](#3-add-a-remote).
+- **SFTP:** the all-`A` fingerprint is a placeholder. Get the real one from your
+  administrator or on the server with
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`; an unknown host key is
+  never accepted. The folder in `root` must already exist, and replacing files
+  needs the `posix-rename@openssh.com` extension, which OpenSSH provides. If your
+  MCP host does not see `SSH_AUTH_SOCK`, add `"agentSocket"` with the socket
+  path.
+- **First deploy:** a file that already exists on the server or in `docs/` with
+  different content is a conflict that blocks the plan. Review the list, then
+  rerun both commands with `--overwrite-conflicts` to replace those files with
+  your build.
+
+### Example 2: release assets on GitHub and an FTPS download mirror
+
+A command-line tool builds its release files into `/absolute/path/to/cli/release`:
+plain file names with no folders, such as `acme-cli-1.4.0-linux-x64.tar.gz`,
+`acme-cli-1.4.0-macos-arm64.tar.gz` and `SHA256SUMS`. Each release uploads them
+as the assets of GitHub release `v1.4.0` and copies them to a download folder on
+web hosting over FTPS.
+
+`cli-release.json`, the GitHub release deployer:
+
+```json
+{
+  "type": "github",
+  "deploy": "release",
+  "owner": "YOUR_ACCOUNT",
+  "repo": "YOUR_CLI_REPOSITORY",
+  "tag": "v1.4.0",
+  "createRelease": true,
+  "target": "main",
+  "releaseName": "acme-cli 1.4.0",
+  "draft": true
+}
+```
+
+`cli-downloads.json`, FTP with explicit TLS:
+
+```json
+{
+  "type": "ftp",
+  "host": "ftp.example.com",
+  "port": 21,
+  "root": "/public_html/downloads/acme-cli",
+  "secure": true,
+  "credential": "downloads-ftps"
+}
+```
+
+The FTPS login goes into the encrypted vault from a private file outside every
+project, which you delete after the import:
+
+```json
+{
+  "type": "ftp",
+  "username": "deploy",
+  "password": "REPLACE_WITH_PASSWORD"
+}
+```
+
+```bash
+node plugin/dist/remote.mjs credential set downloads-ftps < /private/path/downloads-ftps.json
+node plugin/dist/remote.mjs remote add cli-release < cli-release.json
+node plugin/dist/remote.mjs remote add cli-downloads < cli-downloads.json
+node plugin/dist/remote.mjs project add cli-release --local /absolute/path/to/cli/release --remote cli-release --allow-push
+node plugin/dist/remote.mjs project add cli-downloads --local /absolute/path/to/cli/release --remote cli-downloads --allow-push
+node plugin/dist/remote.mjs doctor
+```
+
+Publish a version:
+
+```bash
+node plugin/dist/remote.mjs push cli-release
+node plugin/dist/remote.mjs push cli-release --apply --message "acme-cli 1.4.0"
+node plugin/dist/remote.mjs push cli-downloads
+node plugin/dist/remote.mjs push cli-downloads --apply
+```
+
+- **Release:** the first apply creates `v1.4.0` as a draft release, with the
+  message as its notes and the tag at `main` if the tag does not exist yet. Later
+  pushes replace changed assets. Publishing notifies watchers and starts release
+  workflows, so Remote MCP leaves it to you:
+  `gh release edit v1.4.0 --draft=false --repo YOUR_ACCOUNT/YOUR_CLI_REPOSITORY`.
+  Without `createRelease`, create the release first with
+  `gh release create v1.4.0 --draft --repo YOUR_ACCOUNT/YOUR_CLI_REPOSITORY`.
+- **File names:** release assets are flat, so a preview refuses folders and
+  unusual names instead of letting GitHub rename them.
+- **FTPS:** the certificate is verified and TLS 1.2 or later is required. For
+  implicit TLS use `"secure": "implicit"` and the server's port, usually 990.
+  The folder in `root` must already exist.
+- **Next version:** empty the release folder and build into it, change `tag` and
+  `releaseName` of `cli-release` in `config.json`, and restart your MCP host if
+  it uses these projects. The changed definition starts a fresh comparison
+  against the new release. The download folder keeps older files, because Remote
+  MCP never deletes.
+
+### Deploying from an MCP client
+
+The same flow works from Claude Code, Codex or any MCP client, for example:
+*"Preview a push of project site-pages, show me every change, then apply it with
+the message Deploy website."* The client calls `sync_plan`, pages through
+`sync_plan_details` and passes the plan ID to `sync_apply`; the push permission
+and every safety check come from your configuration, not from the client. For
+deploy-only projects, set `"allowPull": false` on them in `config.json` so that
+a pull can never write into the build folder.
 
 ## Providers and authentication
 

@@ -8,6 +8,9 @@
   PEM public key is refused before connecting. Previously a `.pub` file failed
   the `chmod 600` check, or, once made private, was reported as an unsupported
   private key format.
+- README: deployment examples for the GitHub branch deployer with SFTP (SSH
+  agent or a `privateKeyPath` key file) and the GitHub release deployer with
+  FTPS.
 
 ## 2.3.0 — 2026-12-14
 

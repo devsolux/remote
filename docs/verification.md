@@ -1,5 +1,27 @@
 # Verification record
 
+## Unreleased: README deployment examples, public key refusal (2026-12-14)
+
+The README's two deployment examples (GitHub branch deployer with SFTP, GitHub
+release deployer with FTPS) were checked with the 2.3.0 bundle on macOS against a
+throwaway `REMOTE_MCP_HOME`, without network writes and without touching the
+keychain:
+
+| Check | Observed result |
+| --- | --- |
+| Example JSON | All five blocks parse; the four remote definitions are accepted by `remote add`, and the FTP credential passes `validateCredential` (a copy without `password` is refused) |
+| Example commands | `init --allow-write`, the four `remote add` and four `project add` commands succeed; two projects share each local folder and `--check-config` lists each folder once in `roots` |
+| Variants named in the notes | SFTP with `auth: "privateKeyPath"`, SFTP with `agentSocket`, and FTPS with `"secure": "implicit"` on port 990 are accepted |
+| `doctor` | Reports `site-pages` as a branch deployer and `cli-release` as a release deployer through the `gh` login, the SFTP agent socket as present, and the FTPS credential as missing (it was deliberately not saved); no vault or vault key was created |
+| Deploy-only tip | Setting `"allowPull": false` on all four projects passes `--check-config`, and `pull site-pages` is refused with `ACCESS_DENIED` |
+
+| Key-file example | The `privateKeyPath` variant of `site-server.json` (`~/.ssh/app_ed25519`) is accepted by `remote add`; `ssh-keygen -t ed25519 -f … -N ""` wrote the private key with mode `0600`, as the README says |
+| Public key refusal (bundle) | `remote add` with `privateKeyPath` `~/.ssh/app_ed1453.pub` exits 1 with the fix in the message. With a real throwaway key, `push` reads the private key and fails only at the closed port; a copy of the `.pub` file under another name, made private, is refused as a public key before connecting |
+| Public key refusal (tests) | `sftp.test.ts` and `config.test.ts`: 28 tests, 27 passed, 1 skipped (Windows). Removing the `.pub` path check failed 2 tests and removing the contents check failed 1; both were restored |
+
+Not run: `credential set`, and any `push` against GitHub, an SFTP server or an FTPS
+server, because the examples use placeholder accounts and hosts.
+
 ## 2.3.0: one long-lived Windows ACL checker, not yet run on Windows (2026-12-14)
 
 Windows private storage ACL checks now go through one long-lived PowerShell
