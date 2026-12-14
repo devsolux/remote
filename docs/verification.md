@@ -1,5 +1,42 @@
 # Verification record
 
+## Unreleased: install from GitHub and first CI run (2026-12-14)
+
+**Claude Code install from a clone of `main`.** Claude Code 2.1.282 on macOS 27.2.1
+ARM64, with an isolated `CLAUDE_CONFIG_DIR` and an empty private `REMOTE_MCP_HOME`
+in a scratch directory, against a fresh `git clone` of `main` at `1a88f4a` (the
+commit that tracks `dist/`):
+
+| Step | Observed result |
+| --- | --- |
+| `claude plugin marketplace add ./remote` | Marketplace `devsolux-remote` added |
+| `claude plugin install remote@devsolux-remote` | Installed; `claude plugin list` shows version 2.0.0, enabled |
+| `claude mcp list` | `plugin:remote:remote` started with `node …/dist/remote.mjs`: **Connected** |
+| Cached copy | `cache/devsolux-remote/remote/2.0.0/dist/remote.mjs --version` prints `Remote MCP 2.0.0`; its SHA-256 equals the v2.0.0 release asset |
+| Dependency install | Claude Code installed the lockfile's packages into the cached copy (115 top-level entries, about 95 MB, including devDependencies such as TypeScript and esbuild). esbuild's JavaScript launcher was left in place, consistent with the documented `--ignore-scripts`. The server does not load any of them. |
+
+Fetching the marketplace from GitHub itself (`claude plugin marketplace add
+devsolux/remote`) was not run here. The Codex CLI, ChatGPT desktop and Antigravity
+GitHub routes were not run (no `codex` or `agy` binary on this machine); their
+commands follow the vendors' documentation. Claude Code documents the dependency
+install as running only when the plugin root has both `package.json` and a
+lockfile, which the release ZIP does not contain; the ZIP route was not installed
+here. [Claude Code plugin loading](https://code.claude.com/docs/en/plugins/loading.md#node-js-package-dependencies) ·
+[OpenAI marketplace sources](https://developers.openai.com/plugins/build/plugins) ·
+[Antigravity CLI plugins](https://antigravity.google/docs/plugins/?tab=cli).
+
+**First CI run** (`ci` run 49296795787 on `7cb872c`, the v2.0.0 commit):
+
+| Runner | Result |
+| --- | --- |
+| `ubuntu-latest` | 1 failure: gh discovery modelled a minimal `PATH` as `/usr/bin:/bin`, where the image ships `gh` |
+| `macos-latest` (macOS 26 ARM64, Node 24.23.0) | 1 test cancelled at its 60 s timeout: the real SSH handshake test; 195 passed, including the real throwaway-keychain round trip |
+| `windows-latest` | Still running `npm run check` 19 minutes after it started, when this record was written (the job limit is 30 minutes); no result recorded |
+
+Commit `05c95de` replaces the minimal `PATH` with an empty directory and makes the
+SSH agent fixture fail fast with per-step diagnostics; both files pass locally.
+CI results for that commit are not part of this record.
+
 ## 2.0.0: OS credential storage, SFTP on node-ssh, GitHub deployers (2026-12-14)
 
 Run on macOS 27.2.1 ARM64 with Node 24.24.0 and npm 11.21.3, GitHub CLI 2.107.0
