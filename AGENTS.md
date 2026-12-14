@@ -24,6 +24,9 @@ changing behavior.
 - Never force-push, rewrite published history, or delete branches or tags.
 - Commit, push, tag and publish releases only when the maintainer asks.
   Run `make publish-check` before any push.
+- CI (`.github/workflows/ci.yml`) runs only when started by hand; pushes and pull
+  requests start nothing. Start a run (`gh workflow run ci.yml -f platform=...`)
+  only when the maintainer asks, on the fewest runners that answer the question.
 
 ## Commands
 
@@ -50,8 +53,8 @@ current.
 
 `plugin/` is the installable plugin and is committed, so hosts can install straight
 from `https://github.com/devsolux/remote`. Commit the rebuilt `plugin/` in the same
-commit as the source change that produced it; CI fails when the committed files
-differ from a fresh build. Never add a `package.json`, lockfile or other file to
+commit as the source change that produced it; `make publish-check` and the CI
+workflow fail when the committed files differ from a fresh build. Never add a `package.json`, lockfile or other file to
 `plugin/`: hosts copy that directory into every installation, and Claude Code
 installs npm packages for a plugin root with a `package.json` and a lockfile.
 `scripts/validate-packaging.mjs` enforces the allowlist.

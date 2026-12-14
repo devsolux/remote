@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- CI runs only when started by hand (`workflow_dispatch`), on one runner by
+  default: `gh workflow run ci.yml -f platform=all` checks Ubuntu, macOS and
+  Windows. Pushes and pull requests no longer start runs, and a new run cancels a
+  still-running one for the same branch and platform.
+
 ## 2.1.0 — 2026-12-14
 
 Installable straight from GitHub, with the plugin in its own `plugin/` folder.

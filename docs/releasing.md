@@ -19,8 +19,10 @@ contents of the top-level directory as the repository root.
 Track source, tests, lockfiles, manifests, documentation, and the built runtime.
 `make build` writes everything in `plugin/`; commit it with the source change
 that produced it, so `main` installs directly from GitHub
-(`claude plugin marketplace add devsolux/remote`). CI rebuilds on every push and
-fails when the committed runtime, manifests or schemas differ from the build.
+(`claude plugin marketplace add devsolux/remote`). `make publish-check` fails when
+the committed runtime, manifests or schemas differ from the build. CI does the same
+check but runs only when started by hand
+(`gh workflow run ci.yml -f platform=all`); pushes start nothing.
 
 ## Version authority and checks
 

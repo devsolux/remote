@@ -387,8 +387,12 @@ offline validation against the pinned Agent Plugins schemas.
 `package.json` is the only version authority. `plugin/` is generated and committed
 so hosts can install from GitHub; rebuild it with `make build` and commit it with
 the source change that produced it. It never holds a `package.json` or lockfile,
-so hosts install no npm packages. CI runs the full check on Ubuntu, macOS and
-Windows and fails when a fresh build differs from the committed files. Coding agents follow
+so hosts install no npm packages.
+
+CI runs only when started by hand, from the Actions tab or with
+`gh workflow run ci.yml -f platform=all`. `platform` is `ubuntu-latest` (the
+default), `macos-latest`, `windows-latest` or `all`. Each run does the full check
+and fails when a fresh build differs from the committed files. Coding agents follow
 [AGENTS.md](AGENTS.md); maintainers follow the [release procedure](docs/releasing.md).
 
 ## Documentation

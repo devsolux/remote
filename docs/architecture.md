@@ -190,7 +190,8 @@ No npm installation, external SSH binary, native compiler, runtime sidecar, or
 first-call download is required by the release bundle.
 
 The runtime and license inventory are generated in `plugin/dist/` and committed, so
-hosts can install from the GitHub repository; CI fails when a fresh build differs.
+hosts can install from the GitHub repository; `make publish-check` and the manually
+started CI workflow fail when a fresh build differs.
 The release packer includes both in the archives and excludes private profiles,
 state, dependencies, and temporary artifacts. [Verification](verification.md)
 records the platforms and routes exercised by the local checks.
