@@ -1,6 +1,6 @@
 # Tool contracts
 
-Remote MCP 1.0.0 exposes 22 tools. Inputs are strict objects. Unknown fields, invalid types, and schema
+Remote MCP 2.0.0 exposes 22 tools. Inputs are strict objects. Unknown fields, invalid types, and schema
 limits are rejected. The MCP registry returns successful values both as text and
 as `structuredContent` with this envelope:
 
@@ -75,7 +75,9 @@ There is no delete tool, append mode, fuzzy edit, PDF conversion, or URL fetch.
 Every remote operation selects an explicit configured `project`; there is no
 active-project setter. Names are bounded ASCII identifiers. Connection endpoints,
 credentials, local project roots, and permissions are operator configuration,
-not arbitrary remote-tool arguments. There is no remote-admin or credential tool.
+not arbitrary remote-tool arguments. There is no remote-admin, credential,
+migration, diagnostics or GitHub CLI tool: those are operator CLI commands, and the
+internal `gh` runner used by GitHub remotes is not reachable through MCP.
 
 | Tool | Input | Result |
 | --- | --- | --- |
@@ -118,7 +120,8 @@ and `resolves_conflict`. Conflict/skipped entries identify blocked or omitted pa
 Plans expire after ten minutes, are session-local and single-use, and are bounded
 to 16 retained plans. Inspect every page before applying. Apply invalidates the
 ID even on failure, rechecks local/remote content, rules, and baseline, and refuses
-stale state. `overwrite_conflicts` deliberately chooses an existing source version
+stale state or a remote whose authenticated identity or transport changed since
+the preview. `overwrite_conflicts` deliberately chooses an existing source version
 over conflicting target edits; it never authorizes deletion.
 
 Capabilities distinguish `conditionalWrites` from `atomicBatch`. FTP/SFTP support

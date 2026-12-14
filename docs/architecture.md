@@ -2,15 +2,14 @@
 
 ## Decision
 
-Remote MCP 1.0.0 is one TypeScript package, one bundled Node executable, and one
+Remote MCP is one TypeScript package, one bundled Node executable, and one
 local stdio MCP contract shared by Claude and Codex. A small provider adapter
 connects each named project directly to FTP/FTPS, SFTP, S3-compatible storage, or
 GitHub. The same services support a trusted operator CLI.
 
-The supplied archive's remote-device feature depended on an external vendor
-backend that was not included. The replacement implements explicit provider
-connections without a vendor relay, device-account system, database service, UI
-runtime, second reasoning model, or multi-package deployment framework.
+Provider connections are explicit and operator-owned. There is no relay,
+device-account system, database service, UI runtime, second reasoning model, or
+multi-package deployment framework.
 
 ## Responsibility boundaries
 
@@ -19,18 +18,27 @@ runtime, second reasoning model, or multi-package deployment framework.
 | Claude/Codex host | User intent, tool choice, host approval, result presentation |
 | Host manifests | Marketplace identity/discovery and launch of the shared bundled runtime |
 | `src/config.ts` | Strict configuration, canonical project roots, limits, immutable policy |
-| `src/profile-store.ts` | Home selection, private JSON I/O, atomic replacement, locks, typed credential store |
-| `src/admin-cli.ts` | Trusted initialization, project/remote registration, stdin-only credential management |
+| `src/profile-store.ts` | Home selection, private JSON I/O, atomic replacement, locks, the encrypted credential vault |
+| `src/secure-store.ts` | OS key protectors (macOS Keychain, Secret Service, Windows DPAPI) that hold only the per-home vault key |
+| `src/subprocess.ts` | Internal helper runner: no shell, fixed executable, constructed environment, stdin input, bounded output, deadlines |
+| `src/admin-cli.ts` | Trusted initialization, project/remote registration, stdin-only credential management, `doctor` dispatch |
+| `src/doctor.ts` | Nonsecret runtime, credential-store, GitHub CLI, SSH agent and per-remote diagnostics |
 | `src/path-policy.ts` | Local root containment, sensitive-path denial, mutation protection |
 | `src/files.ts` | Bounded text reads/search, exact editing, hashes, guarded local file operations |
 | `src/processes.ts` | Optional OS-user process sessions, bounded buffers/lifetimes and shutdown |
 | `src/workspace.ts` | Binary local snapshots/transfers, common filters, portability and link checks |
 | `src/sync.ts` | Baseline comparison, conflict decisions, paginated session plans, revalidation and apply progress |
 | `src/remote/types.ts` | Provider/config/credential contracts and minimal `RemoteFileSystem` interface |
-| `src/remote/{ftp,sftp,s3,github}.ts` | Provider transport, credential use, remote path/revision checks, capability-specific commit semantics |
+| `src/remote/{ftp,sftp,s3}.ts` | Provider transport, credential use, remote path/revision checks, capability-specific commit semantics, authenticated identity |
+| `src/remote/sftp.ts`, `src/remote/ssh-key-path.ts` | SFTP over node-ssh (the only SSH client API used in `src/`); `privateKeyPath` resolution (`~/`, absolute POSIX and Windows forms) and key file checks |
+| `src/remote/github.ts` | GitHub branch deployer (snapshots, trees, blobs, one nonforce commit) and transport selection |
+| `src/remote/github-release.ts` | GitHub release deployer (release lookup, verified asset downloads, create-only uploads, staged replacement) |
+| `src/remote/github-api.ts` | Shared GitHub plumbing: HTTP and `gh` transports, upload-root derivation, deadlines, bounded rate-limit retries, sanitized errors |
+| `src/remote/github-cli.ts` | GitHub CLI discovery and trust checks, version/auth checks, constructed environment and `gh api` request/response handling |
+| `src/remote/factory.ts` | Resolves only the credential a remote's authentication mode needs, late, and constructs the adapter |
 | `src/server.ts` | Strict MCP schemas, annotations, service dispatch, bounded protocol results |
 | `src/sync-cli.ts` | Human/automation status and preview/apply commands using the same sync service |
-| `src/index.ts` | CLI dispatch, stdio transport, diagnostics and lifecycle |
+| `src/cli.ts`, `src/index.ts` | CLI dispatch, stdio transport, diagnostics and lifecycle (`index.ts` is the thin entry point) |
 | Build/release scripts | Standalone bundle, license inventory, manifest parity and allowlisted archive |
 
 Services do not call language models. The registry does not decide user intent or
@@ -46,8 +54,10 @@ flowchart TD
   Policy --> Registry
   Registry --> Local["Local file / process services"]
   Registry --> Sync["Sync planner and apply"]
-  Profile -->|"named credential"| Sync
+  Profile -->|"named credential, decrypted per connection"| Sync
+  Keystore["OS credential store (vault key only)"] --> Profile
   Sync --> Providers["Provider adapters"]
+  Providers -->|"GitHub when installed"| GH["gh api (internal runner)"]
   Sync --> State["Private project baseline"]
 ```
 
@@ -60,14 +70,45 @@ overrides, canonicalize local paths, and protect private data/runtime paths.
 
 The default is `~/.devsolux/remote`. An explicit config moves the data directory
 to its parent; a simultaneously supplied `REMOTE_MCP_HOME` must agree. The profile
-store validates OS ownership/permissions and rejects links. No legacy import or
-implicit cwd grant occurs. Missing default policy produces an unconfigured server;
+store validates OS ownership/permissions and rejects links. No implicit cwd grant
+occurs. Missing default policy produces an unconfigured server;
 malformed existing policy prevents startup.
 
 Local write and exec grants are independent. Named project registration authorizes
 its existing local root, pull requires local-write permission, and push requires
 a project-specific grant. Effective policy is frozen for the server lifetime.
-Credentials remain separate and are read for each new remote connection.
+Credentials remain separate and are decrypted for each new remote connection.
+
+## Credentials
+
+`CredentialStore` is the only credential registry. It keeps names, types and
+update times in `credentials.vault.json` beside AES-256-GCM ciphertext, and asks a
+`KeyProtector` for the one 256-bit key of that home. Production protectors are
+chosen by platform only and call OS tools through the internal helper runner:
+`/usr/bin/security` (macOS Keychain), `secret-tool` (Secret Service), or Windows
+PowerShell 5.1 with DPAPI. Keeping only a fixed-size key in the OS store avoids
+OS entry-size limits for SSH keys, and the encryption uses Node's built-in crypto
+rather than custom cryptography. Test protectors exist only under `test/` and use
+backend names a production vault never accepts.
+
+Remotes may also authenticate without a stored secret, through mechanisms the OS
+or provider tools already manage: an SSH agent or a `privateKeyPath` key file, a
+named AWS profile, or GitHub CLI's own login. The factory resolves a stored
+credential only for modes that need one, as late as possible.
+
+## GitHub deployers and transports
+
+Two deployers sit above one transport boundary. The branch deployer owns snapshots,
+trees, blobs, commits and the nonforce branch update; the release deployer owns
+release lookup, asset listing, verified downloads, create-only uploads and staged
+replacement. Neither knows which transport is in use, and the sync engine sees only
+`RemoteFileSystem` with honest capabilities (`atomicBatch` true for a branch commit,
+false for release assets). Below them, a two-member transport boundary sends the
+same REST requests either through `gh api` (GitHub CLI, preferred whenever
+installed) or through the HTTPS client (only when `gh` is absent). Selection happens at
+connect time and is deterministic; a request is never retried through the other
+transport. Each transport reports an identity (the `gh` account or a token digest)
+that plans are bound to.
 
 A project is explicit on every remote request. Each project has a separate
 baseline under `state/<project>/baseline.json`; case-only project name collisions
@@ -75,7 +116,11 @@ are rejected because these directories must remain distinct across filesystems.
 
 ## Provider interface
 
-A `RemoteFileSystem` exposes `list`, `read`, `commit`, and `close`. Paths are
+A `RemoteFileSystem` exposes `list`, `read`, `commit`, `close`, an optional
+`assertWritable` that lets a push preview refuse paths the remote cannot store
+(release assets are flat), and an opaque
+`identity` describing its transport and authenticated principal (a per-process
+keyed digest, never a secret). Paths are
 relative POSIX paths validated by a common module. Reads return bytes and an
 opaque revision. Commits receive byte buffers and the expected revision or null
 for create-only work. Optional snapshot revisions support repository-wide checks.
@@ -96,8 +141,10 @@ first-sync differences, and conflicts. Status does not save state.
 A plan captures source/target hashes, rule and baseline fingerprints, provider
 revisions, intended changes, and skipped/conflicting paths. It is bounded, lives
 in memory for ten minutes, and is single-use. Applying it acquires a private
-project lock, serializes local mutations, reopens the remote, and rechecks state
-before transfer. It never deletes. A successful batch atomically saves the next
+project lock and a lock for the destination (shared by every project that targets
+the same FTP/SFTP server, S3 bucket, GitHub branch or GitHub release), serializes local mutations, reopens the remote, refuses
+the plan if the remote identity or capabilities changed, and rechecks state before
+transfer. Remote snapshot reads use bounded concurrency (four requests). It never deletes. A successful batch atomically saves the next
 baseline; partial failure reports progress without rollback.
 
 Files are committed according to the provider's actual guarantees. Local/FTP/SFTP
@@ -122,7 +169,10 @@ execution runs with OS-user authority and is not sandboxed by file-tool roots.
 Both marketplace catalogs use the repository root. Claude Code loads
 `.claude-plugin/plugin.json` and `.mcp.json`; Codex uses portable `plugin.json`
 and `mcp.json`. Each host expands its plugin-root variable and starts the same
-`dist/remote.mjs`. Windows private storage also requires built-in Windows PowerShell.
+`dist/remote.mjs`. Windows private storage and DPAPI also require built-in Windows
+PowerShell 5.1; macOS uses the built-in `security` tool; Linux credential storage
+uses the distribution's `secret-tool`. GitHub CLI is optional and never installed
+by Remote MCP.
 
 `package.json` is the version authority. The generator derives the six host
 metadata files from it and shares launch metadata for the one server. Offline

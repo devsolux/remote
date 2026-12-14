@@ -8,8 +8,11 @@ GitHub**. One bundled TypeScript runtime serves clients over MCP stdio. You can
 also inspect, preview, and apply synchronization from the command line.
 
 Connections, project definitions, credentials, and sync state belong to the OS
-user under **`~/.devsolux/remote`**. Every remote operation names a project;
-there is no shared “active project” to switch accidentally.
+user under **`~/.devsolux/remote`**. Saved secrets are encrypted with a key held by
+the **OS credential store** (macOS Keychain, Linux Secret Service, Windows DPAPI),
+and remotes can instead reuse your **SSH agent**, **AWS CLI profiles**, or
+**GitHub CLI login**. Every remote operation names a project; there is no shared
+“active project” to switch accidentally.
 
 ## Installation
 
@@ -118,7 +121,7 @@ Use `init` without this flag for an initially read-only setup.
 an existing configuration does **not** elevate it; edit `allowWrite` deliberately
 in the operator-owned file if needed.
 
-### 2. Add a connection and its separate credential
+### 2. Add a connection and its authentication
 
 For example, save this nonsecret GitHub definition as `github-remote.json`:
 
@@ -127,19 +130,31 @@ For example, save this nonsecret GitHub definition as `github-remote.json`:
   "type": "github",
   "owner": "YOUR_ACCOUNT",
   "repo": "YOUR_REPOSITORY",
-  "branch": "main",
-  "credential": "github-main"
+  "branch": "main"
 }
 ```
 
-The repository and branch must already exist. Add the definition:
+The repository and branch must already exist. Each sync becomes one non-force
+commit on that branch. To publish files as **release assets** instead, use
+`"deploy": "release"` with a `"tag"`; see
+[GitHub deployers](docs/configuration.md#github-branch-and-release-deployers).
+Add the definition:
 
 ```bash
 node dist/remote.mjs remote add website-origin < github-remote.json
 ```
 
-Supply a credential object through stdin from a password manager or an
-operator-only temporary file. Its JSON shape is:
+With [GitHub CLI](https://cli.github.com/) installed, Remote MCP uses it and its
+existing login; nothing else is stored:
+
+```bash
+gh auth login --hostname github.com
+node dist/remote.mjs doctor
+```
+
+Without GitHub CLI, add `"credential": "github-main"` to the definition and save a
+token. Supply credential objects through stdin from a password manager or an
+operator-only temporary file. The JSON shape is:
 
 ```json
 {
@@ -153,12 +168,16 @@ node dist/remote.mjs credential set github-main < /private/path/github-credentia
 node dist/remote.mjs credential list
 ```
 
-Credential commands return names and types, never secret values. Actual secrets
-must not appear in command arguments, project configuration, chat prompts, or
-version control. The stored `credentials.json` is **plaintext protected by OS
-permissions**, not encrypted or backed by a system keychain. Remove any temporary
-import file after use. See [configuration](docs/configuration.md) for Windows
-stdin examples and complete credentials/definitions for all four providers.
+Credential commands return names, types and storage state, never secret values.
+Actual secrets must not appear in command arguments, project configuration, chat
+prompts, or version control. Saved credentials are encrypted in
+`credentials.vault.json`; the key lives in the OS credential store, and nothing is
+stored in plaintext. If the store is unavailable or locked (for example on a
+headless Linux server), commands that need it fail with guidance instead of
+falling back. Remove any temporary import file after use.
+See [configuration](docs/configuration.md) for Windows stdin examples, SFTP with an
+SSH agent or a `privateKeyPath` key file, AWS profiles, GitHub Enterprise, GitHub
+release deployment, and complete definitions for all four providers.
 
 ### 3. Name the local project
 
@@ -175,8 +194,10 @@ project. Pull also requires global `allowWrite` and project `allowPull`.
 
 Restart the host's MCP connection after changing configuration. Ask it to call
 `get_config` and `project_list` to inspect the effective permissions. Credentials
-are read for each new remote connection; already-running requests may retain the
-credential they started with.
+are decrypted for each new remote connection; already-running requests may retain
+the credential they started with. `node dist/remote.mjs doctor` reports the
+credential store, GitHub CLI login, SSH agent and per-remote prerequisites without
+printing secrets.
 
 ## Daily use
 
@@ -254,14 +275,16 @@ node dist/remote.mjs --config /absolute/private/policy.json status website
 - Configured project directories are existing canonical directories. Their roots
   cannot overlap the private Remote MCP home.
 - File tools cannot read private configuration, credentials, or baseline state,
-  or mutate that directory or the installed runtime. No MCP tool changes policy,
-  creates credentials, or registers projects.
+  or mutate that directory or the installed runtime. Common credential locations
+  (`~/.ssh`, `~/.aws`, GitHub CLI's configuration, keychains) are denied too. No MCP
+  tool changes policy, creates or reads credentials, or registers projects.
 - Private directories/files use `0700`/`0600` on POSIX. Windows uses a protected
   ACL for the current user and SYSTEM through built-in Windows PowerShell;
   insecure ownership/permissions, symlinks, and hardlinked private files fail.
 - `allowExec` is a separate explicit opt-in. Programs run with OS-user authority,
-  inherit the environment, and are **not confined by file-tool roots**. They can
-  read credentials or change configuration when OS permissions allow it.
+  inherit the environment, and are **not confined by file-tool roots**. Like any
+  program you run, they can use the OS credential store, SSH agent and GitHub CLI
+  login, or change configuration, when OS permissions allow it.
 
 See [configuration reference](docs/configuration.md) and the
 [security boundary](SECURITY.md) for the complete policy and practical limits.
@@ -276,9 +299,7 @@ Remote MCP does not run another agent or reasoning model.
 The server is local stdio and makes outbound requests to operator-configured
 providers. It does not provide a hosted HTTP MCP endpoint, vendor relay, remote
 computer agent, or web-chat execution service. Desktop/plugin support remains
-host-dependent. The inherited vendor backend, telemetry, UI, automatic browser
-downloads, and unrelated skills were removed; see
-[architecture](docs/architecture.md) and [migration](docs/migration.md).
+host-dependent; see [architecture](docs/architecture.md).
 
 ## Develop and verify
 
@@ -296,8 +317,9 @@ provider tests, real loopback FTP/FTPS and SFTP transfers, S3 SDK endpoint isola
 standalone bundle relocation, offline validation against the pinned Agent Plugins
 schemas, and reproducible bundle comparison.
 The release uses one bundled JavaScript artifact with pinned
-SDK/provider libraries and generated third-party notices. Optional SSH native
-accelerators are omitted in favor of upstream JavaScript fallbacks.
+SDK/provider libraries and generated third-party notices. SFTP uses
+[node-ssh](https://node-ssh.com/) over the pure-JavaScript `ssh2` protocol stack;
+optional SSH native accelerators are omitted.
 
 `dist/` is generated locally and ignored by Git. The plugin ZIP carries the
 runtime and third-party notices so clients can install from the extracted package.
@@ -314,7 +336,6 @@ See [release steps](docs/releasing.md) for publication and deployment checks.
 - [Architecture](docs/architecture.md)
 - [Tool contracts](docs/tools.md)
 - [Security boundary](SECURITY.md)
-- [Migration](docs/migration.md)
 - [Verification](docs/verification.md)
 - [Release procedure](docs/releasing.md)
 

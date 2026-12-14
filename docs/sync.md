@@ -1,7 +1,7 @@
 # Synchronization
 
 Remote MCP synchronizes a named local project with one configured remote root,
-object prefix, or GitHub repository prefix. It compares exact-byte SHA-256 hashes
+object prefix, GitHub repository prefix, or GitHub release. It compares exact-byte SHA-256 hashes
 against the last successful baseline. It does not run a background watcher or
 choose a global active project.
 
@@ -111,9 +111,11 @@ State is private, bounded to 16 MiB, and atomically replaced after a successful
 batch. Changes to a project's local directory or `exclude` patterns, or to its
 remote's location and connection definition, cause `baseline_reset: true` in
 `project_status`, `sync_plan`, and `sync_apply`, and comparison as an uninitialized
-binding. Permission flags (`allowPush`, `allowPull`) and the credential name do not
-reset the baseline. Baselines saved by earlier releases stay valid while their full
-project and remote definitions are unchanged. Do not move a baseline to another project,
+binding. Permission flags (`allowPush`, `allowPull`) and authentication settings
+(the credential name, SFTP `auth`/`agentSocket`/`privateKeyPath`, GitHub `transport`,
+S3 `awsProfile`) do not reset the baseline, because they do not change which files
+the remote holds. Changing a GitHub remote's `deploy`, `branch`, `prefix` or `tag`
+resets it. Do not move a baseline to another project,
 edit its hashes to suppress conflicts, or delete it merely to bypass a failed plan.
 If a baseline is missing, the conservative first-sync rules apply again.
 
@@ -123,10 +125,13 @@ The same project filters apply to local and remote paths:
 
 1. Mandatory exclusions for `.git`, `node_modules`, `.devsolux`, `.env`, `.env.*`,
    and Remote MCP temporary files, plus common credential files: `.npmrc`, `.netrc`,
-   `_netrc`, `.git-credentials`, SSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`,
-   `id_ed25519`, and their `_sk` variants), files ending in `.pem`, `.key`, or
-   `.ppk`, and anything inside `.aws/` or `.ssh/`. They match any directory level
-   and letter case. Public keys such as `id_rsa.pub` still sync.
+   `_netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, SSH private keys (`id_rsa`,
+   `id_dsa`, `id_ecdsa`, `id_ed25519`, and their `_sk` variants), files ending in
+   `.pem`, `.key`, or `.ppk`, anything inside `.aws/`, `.ssh/` or `.gnupg/`, Remote
+   MCP vault files (`credentials.vault.json`, `vault.key.dpapi.json`), and, by their
+   parent directory, GitHub CLI's `gh/hosts.yml`, Docker's `.docker/config.json`
+   and kubectl's `.kube/config`. They match any directory level and letter case.
+   Public keys such as `id_rsa.pub`, and files like `deploy/hosts.yml`, still sync.
 2. The local project's root `.gitignore`.
 3. The local project's root `.remoteignore`.
 4. Operator `project.exclude` patterns.
@@ -163,6 +168,13 @@ with unsafe or ambiguous paths fail instead of being normalized into another pat
 Some remote adapters must examine entries before applying project exclusions;
 choose a narrow root or prefix if a remote container is much larger than the project.
 
+Pull also refuses to write Git internals and files that make agent or MCP hosts
+run commands (`.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`,
+`.claude/hooks/`, `.codex/config.toml`). When the remote contains such a path, the
+pull preview fails with `ACCESS_DENIED` naming the rule: add the path to the
+project's `exclude` list, or review the remote copy and apply it by hand. Pushing
+these files is unaffected.
+
 ## Provider guarantees
 
 | Destination | Conditional file writes | Atomic batch | Behavior and limit |
@@ -170,7 +182,8 @@ choose a narrow root or prefix if a remote container is much larger than the pro
 | FTP/FTPS | No | No | Upload to a temporary name, recheck target bytes, rename; race remains between check and rename |
 | SFTP | No | No | Recheck plus rename; replacement requires `posix-rename@openssh.com`; no atomic compare-and-swap |
 | S3-compatible | Yes, when the service honors preconditions | No | Conditional object PUT using ETag or create-only precondition; earlier objects can complete before a later failure |
-| GitHub | No exact expected-head compare-and-swap | Yes for published branch tree | Build one commit, recheck head, then nonforce branch update |
+| GitHub branch | No exact expected-head compare-and-swap | Yes for published branch tree | Build one commit, recheck head, then nonforce branch update |
+| GitHub release | Create-only for new assets; replacements are rechecked, not compare-and-swap | No | Upload new assets under their names; upload a changed asset under a staging name, recheck and delete the previewed asset, rename the upload into place |
 | Local pull | No cross-process compare-and-swap | No | Exclusive create or temporary-file replacement with final hash checks; writes occur one file at a time |
 
 S3 ETags are opaque provider revisions, not content hashes; Remote MCP computes
@@ -190,14 +203,37 @@ the ref-update response is lost, the whole branch publication may be uncertain;
 inspect current status before another push. Branch protections and required reviews
 can reject direct updates even with a valid token.
 
+Both GitHub transports (`gh api` when GitHub CLI is installed, the built-in HTTPS
+client otherwise) issue the same Git database requests and give exactly these
+guarantees. Rate-limited reads and blob/tree/commit creation are retried at most
+twice, waiting no more than 30 seconds; the branch update itself is never retried,
+by the same transport or another. An uncertain update is reported, and a fresh
+status or preview reconciles it.
+
+The GitHub release deployer (`"deploy": "release"`) treats the assets of one
+release as a flat file list, with the asset id as each file's revision and the
+release id as the listing revision: a release that was deleted, recreated or
+appeared since the preview refuses the apply. Its push preview refuses nested or
+unusual file names (`INVALID_ARGUMENT`), so exclude subfolders or sync the folder
+that holds the assets. Uploads, deletions, renames and release creation are never
+retried; asset downloads (pull and hashing) are checked against the listed size and
+SHA-256 digest. A failed replacement after the previewed asset was deleted is
+reported as `uncertain_path`, and the error names the staging asset that keeps the
+new content. An interrupted apply can leave `remote-mcp-upload-*.tmp` assets; they
+are hidden from listings and can be deleted in GitHub.
+
 FTP's security boundary also depends on trustworthy server metadata and an
 appropriately restricted account. Network adapters do not turn provider credentials
 into stronger server-side permissions than the account actually has.
 
 ## Failures, concurrency, and limits
 
-Before writing, apply compares the complete local/remote snapshots, ignore-rule
-fingerprint, and baseline to the preview. Each transfer also verifies the source
+Before writing, apply checks that the remote connection has the same authenticated
+identity and capabilities as the preview (the same token or saved credential, SSH
+method, GitHub CLI account, or AWS profile, and the same GitHub transport). A
+changed identity refuses the plan with `CONFLICT`; create a fresh plan. Apply then
+compares the complete local/remote snapshots, ignore-rule fingerprint, and
+baseline to the preview. Each transfer also verifies the source
 hash. Provider preconditions or target hash checks add another guard at commit.
 FTP, SFTP, and GitHub include directory paths, even when empty, in these checks
 so a proposed file cannot replace an existing directory.
@@ -217,14 +253,19 @@ bandwidth and provider requests. Defaults are 2,000 files, 1 MiB per file,
 64 MiB per snapshot/result, and a 60-second remote timeout. The timeout bounds each
 complete status, preview, or apply, including every per-file read used for hashing;
 exceeding it reports `IO_ERROR`, not `CANCELLED`. Scans, response pages,
-private state, and plans are bounded. A second apply for the same project waits for
-the first one's project lock for up to the remote timeout plus five seconds. Use a smaller project or deliberate operator
+private state, and plans are bounded. Remote files are read for hashing with up to
+four concurrent requests after the listing has been checked against the limits. A
+second apply for the same project, or for another project on the same FTP/SFTP
+server, S3 bucket, GitHub branch or GitHub release, waits for the first one's lock for up to the
+remote timeout plus five seconds, and then finds its preview stale if the first
+apply changed what it compared. Use a smaller project or deliberate operator
 limit changes when the bounded scan cannot complete. Cancellation is cooperative;
 not every stalled OS/filesystem operation can be interrupted immediately.
 
 Only deterministic protocol/transport doubles and local fixtures were used for
-provider tests in this workspace. No live FTP, SFTP, S3, or GitHub account was
-contacted for deployment testing. Verify your actual endpoint and permissions
+provider tests in this workspace (real loopback FTP/FTPS and SSH servers, an
+in-process SSH agent, controlled `gh` executables). No live FTP, SFTP, S3, or GitHub
+account was contacted for deployment testing. Verify your actual endpoint and permissions
 with a small disposable project before production use.
 
 ## Primary references
@@ -234,4 +275,6 @@ with a small disposable project before production use.
 - [GitHub reference updates](https://docs.github.com/en/rest/git/refs)
 - [GitHub trees](https://docs.github.com/en/rest/git/trees)
 - [GitHub commits](https://docs.github.com/en/rest/git/commits)
+- [GitHub releases](https://docs.github.com/en/rest/releases/releases) and [release assets](https://docs.github.com/en/rest/releases/assets)
+- [node-ssh](https://node-ssh.com/)
 - [ssh2 SFTP extension behavior](https://github.com/mscdex/ssh2/blob/master/SFTP.md)
