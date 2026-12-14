@@ -194,6 +194,7 @@ test('authentication settings are explicit, exclusive and free of secrets', asyn
     { ...sftp, auth: 'privateKeyPath', username: 'deploy' },
     { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: 'id_ed25519' },
     { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: '~root/.ssh/id_ed25519' },
+    { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: '~/.ssh/app_ed25519.pub' },
     { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: absoluteKey, agentSocket: '/tmp/agent.sock' },
     { ...sftp, auth: 'password', credential: 'one' },
     { ...sftp, auth: 'agent', username: 'deploy', passphrase: 'never-in-config' },

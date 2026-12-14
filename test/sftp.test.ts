@@ -237,6 +237,14 @@ test('privateKeyPath accepts absolute and ~/ paths on every OS and refuses relat
     ['\\\\server\\share\\id', 'win32'], ['//server/share/id', 'win32'], ['keys\\id', 'win32'], ['/', 'linux'], ['C:\\', 'win32'], ['/key\nx', 'linux'], ['', 'linux']] as const) {
     assert.throws(() => resolvePrivateKeyPath(value, { platform, homeDir: platform === 'win32' ? 'C:\\Users\\me' : '/home/me' }), { code: 'INVALID_CONFIG' }, `${JSON.stringify(value)} on ${platform}`);
   }
+  // A .pub file is the public half; naming it is refused with the fix, on every OS and in any letter case.
+  for (const [value, platform] of [['~/.ssh/app_ed25519.pub', 'linux'], ['/Users/me/.ssh/id_rsa.pub', 'darwin'], ['C:\\Users\\me\\.ssh\\deploy.PUB', 'win32'], ['~/.ssh/deploy.Pub', 'win32']] as const) {
+    assert.throws(() => resolvePrivateKeyPath(value, { platform, homeDir: platform === 'win32' ? 'C:\\Users\\me' : '/home/me' }),
+      (error: RemoteError) => error.code === 'INVALID_CONFIG' && /public key/.test(error.message) && /without \.pub/.test(error.message), `${value} on ${platform}`);
+  }
+  // Only the extension counts: a private key whose name merely contains "pub" is accepted.
+  assert.equal(resolvePrivateKeyPath('~/.ssh/pub_deploy', { platform: 'linux', homeDir: '/home/me' }), '/home/me/.ssh/pub_deploy');
+  assert.equal(resolvePrivateKeyPath('~/.ssh/deploy.pubkey', { platform: 'linux', homeDir: '/home/me' }), '/home/me/.ssh/deploy.pubkey');
 });
 
 test('SFTP agent authentication uses only the agent and refuses missing or foreign sockets', async t => {
@@ -301,6 +309,15 @@ test('SFTP privateKeyPath files must be private, regular, unencrypted keys and a
   await link(keyFile, hard);
   await assert.rejects(connectSftp(fileDefinition, undefined, limits, { createSession: never }), { code: 'ACCESS_DENIED' });
   await rm(hard);
+  // Public key contents are refused with the fix even when the file is not named .pub, and before any connection.
+  const pair = generateEd25519();
+  for (const [name, contents] of [['openssh_public', pair.public], ['pem_public', generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+    ['rfc4716_public', '---- BEGIN SSH2 PUBLIC KEY ----\nAAAAC3NzaC1lZDI1NTE5\n---- END SSH2 PUBLIC KEY ----\n']] as const) {
+    const publicFile = path.join(directory, name);
+    await writeFile(publicFile, contents, { mode: 0o600 });
+    await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: publicFile }, undefined, limits, { createSession: never }),
+      (error: RemoteError) => error.code === 'INVALID_CONFIG' && /public key/.test(error.message), name);
+  }
   const encryptedFile = path.join(directory, 'id_encrypted');
   await writeFile(encryptedFile, encryptedKey, { mode: 0o600 });
   await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: encryptedFile }, undefined, limits, { createSession: never }),

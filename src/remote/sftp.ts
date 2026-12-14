@@ -7,7 +7,7 @@ import { abortError, errorCode, RemoteError } from '../errors.js';
 import { verifyWindowsKeyFile } from '../windows-acl.js';
 import { identityDigest } from './identity.js';
 import { validateRemotePath, validateRemoteRoot } from './paths.js';
-import { resolvePrivateKeyPath } from './ssh-key-path.js';
+import { PUBLIC_KEY_GUIDANCE, publicKeyContents, resolvePrivateKeyPath } from './ssh-key-path.js';
 import type {
   CommitOptions, CommitResult, RemoteEntry, RemoteFileSystem, RemoteLimits,
   RemoteListing, RemoteRead, RemoteWrite, SFTPCredential, SFTPDefinition,
@@ -165,6 +165,10 @@ async function privateKeyFileAuthentication(definition: SFTPDefinition, dependen
     const { bytesRead } = await handle.read(data, 0, data.length, 0);
     data = data.subarray(0, bytesRead);
   } finally { await handle.close(); }
+  if (publicKeyContents(data)) {
+    data.fill(0);
+    throw new RemoteError('INVALID_CONFIG', PUBLIC_KEY_GUIDANCE);
+  }
   if (encryptedPrivateKey(data)) {
     data.fill(0);
     throw new RemoteError('NOT_SUPPORTED', 'The SSH private key file is passphrase-protected. Add it to your SSH agent (ssh-add, or your OS keychain integration) and use auth "agent"; Remote MCP does not keep copies of passphrases for keys OpenSSH manages.');

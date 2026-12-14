@@ -2,6 +2,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { RemoteError } from '../errors.js';
 
+/** Shared by the path check and the file-contents check, so both mistakes get the same fix. */
+export const PUBLIC_KEY_GUIDANCE = 'privateKeyPath names a public key. Use the private key file that ssh-keygen wrote beside it, '
+  + 'without .pub (for example ~/.ssh/id_ed25519, not ~/.ssh/id_ed25519.pub); the .pub file belongs in the server\'s authorized_keys.';
+
+/** An OpenSSH public key line, an RFC 4716 public key, or a PEM public key: never a private key. */
+export function publicKeyContents(data: Buffer): boolean {
+  const start = data.subarray(0, 256).toString('latin1').trimStart();
+  return /^(?:ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]+ [A-Za-z0-9+/]/u.test(start)
+    || /^---- BEGIN SSH2 PUBLIC KEY ----/u.test(start)
+    || /^-----BEGIN (?:RSA )?PUBLIC KEY-----/u.test(start);
+}
+
 export interface KeyPathOptions {
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
@@ -33,5 +45,7 @@ export function resolvePrivateKeyPath(value: unknown, options: KeyPathOptions = 
   }
   const resolved = api.resolve(expanded);
   if (resolved === api.parse(resolved).root) throw new RemoteError('INVALID_CONFIG', 'privateKeyPath must name a file.');
+  // ssh-keygen writes the private key without an extension and the public key beside it as NAME.pub.
+  if (api.basename(resolved).toLowerCase().endsWith('.pub')) throw new RemoteError('INVALID_CONFIG', PUBLIC_KEY_GUIDANCE);
   return resolved;
 }

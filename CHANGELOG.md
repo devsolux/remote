@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- SFTP `privateKeyPath` now refuses a public key with the fix instead of a
+  misleading error. A path ending in `.pub` is refused when the remote is added
+  (and by `doctor`), and a key file whose contents are an OpenSSH, RFC 4716 or
+  PEM public key is refused before connecting. Previously a `.pub` file failed
+  the `chmod 600` check, or, once made private, was reported as an unsupported
+  private key format.
+
 ## 2.3.0 — 2026-12-14
 
 Faster private storage checks on Windows. The tools, configuration and

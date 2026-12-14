@@ -380,6 +380,11 @@ Using a key file you already manage:
 | Home-relative | `~/.ssh/id_ed25519` | `~/.ssh/id_ed25519` or `~\\.ssh\\id_ed25519` |
 | Absolute | `/Users/you/.ssh/id_ed25519`, `/home/you/.ssh/id_ed25519` | `C:/Users/you/.ssh/id_ed25519` or `C:\\Users\\you\\.ssh\\id_ed25519` |
 
+Name the private key, not its public half: `ssh-keygen` writes the private key
+without an extension and the public key beside it as `NAME.pub`, which belongs in
+the server's `authorized_keys`. A path ending in `.pub` is refused when the remote
+is added, and a file that holds a public key is refused before connecting.
+
 `~` is the current OS user's home directory (`%USERPROFILE%` on Windows), as
 OpenSSH uses it; the path is kept as written in `config.json`, so the same
 definition works for the same user on another machine. Relative paths, `~user`,
