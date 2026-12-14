@@ -7,7 +7,7 @@ repository. `CLAUDE.md` imports this file; keep project rules here only.
 
 Remote MCP: a local stdio MCP server and operator CLI (TypeScript, Node.js 24+,
 ESM) that synchronizes named local projects with FTP/FTPS, SFTP, S3-compatible
-storage and GitHub, preview-first. One esbuild bundle, `dist/remote.mjs`, serves
+storage and GitHub, preview-first. One esbuild bundle, `plugin/dist/remote.mjs`, serves
 every host. Read [docs/architecture.md](docs/architecture.md) for module
 responsibilities and [SECURITY.md](SECURITY.md) for the security boundary before
 changing behavior.
@@ -41,15 +41,20 @@ changing behavior.
 
 `package.json` is the only version authority. To release a new version, change
 it and `CHANGELOG.md`, then run `make build`. Never hand-edit files that
-`make build` writes: `dist/remote.mjs`, `dist/THIRD_PARTY_LICENSES.txt`,
-`plugin.json`, `.claude-plugin/*.json`, the lockfile root version,
-`schemas/tools.json` and `SOURCE-MANIFEST.json`. Run `make build` after any
-source, test, doc or script change so the manifest stays current.
+`make build` writes: everything in `plugin/` (the bundle, its license inventory,
+the host manifests and the copies of `LICENSE` and `NOTICE`), the marketplaces
+`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`, the
+lockfile root version, `schemas/tools.json` and `SOURCE-MANIFEST.json`. Run
+`make build` after any source, test, doc or script change so the manifest stays
+current.
 
-`dist/` is committed so hosts can install straight from
-`https://github.com/devsolux/remote`. Commit the rebuilt `dist/` in the same
+`plugin/` is the installable plugin and is committed, so hosts can install straight
+from `https://github.com/devsolux/remote`. Commit the rebuilt `plugin/` in the same
 commit as the source change that produced it; CI fails when the committed files
-differ from a fresh build.
+differ from a fresh build. Never add a `package.json`, lockfile or other file to
+`plugin/`: hosts copy that directory into every installation, and Claude Code
+installs npm packages for a plugin root with a `package.json` and a lockfile.
+`scripts/validate-packaging.mjs` enforces the allowlist.
 
 ## Rules that must hold
 

@@ -29,7 +29,7 @@ try {
     status: 'REPORT_ONLY',
     runtime: { node: process.version, platform: process.platform, arch: process.arch, engines: pkg.engines.node, supported: satisfies(process.version, pkg.engines.node) },
     toolchain: { typescript: await version('node_modules/typescript/package.json'), esbuild: await version('node_modules/esbuild/package.json'), installed_from_lockfile: await exists('node_modules/.package-lock.json') },
-    build: { bundle: await exists('dist/remote.mjs'), licenses: await exists('dist/THIRD_PARTY_LICENSES.txt'), tool_schemas: await exists('schemas/tools.json'), source_manifest: await exists('SOURCE-MANIFEST.json'), packages: await exists('.build/.remote-build') },
+    build: { bundle: await exists('plugin/dist/remote.mjs'), licenses: await exists('plugin/dist/THIRD_PARTY_LICENSES.txt'), tool_schemas: await exists('schemas/tools.json'), source_manifest: await exists('SOURCE-MANIFEST.json'), packages: await exists('.build/.remote-build') },
     sdk_probe: { locked: await exists('probe/package-lock.json'), installed: await version('probe/node_modules/@modelcontextprotocol/sdk/package.json') },
     profile: {
       home, home_source: process.env.REMOTE_MCP_HOME ? 'REMOTE_MCP_HOME' : config ? 'REMOTE_MCP_CONFIG' : 'default', config_present: await exists(configFile),
@@ -37,6 +37,6 @@ try {
     },
     confined_install: { remote_db_dir: installDir ?? null, absolute: installDir ? isAbsolute(installDir) : null, present: installDir && isAbsolute(installDir) ? await exists(installDir) : null },
     clis,
-    limitation: 'Nothing was installed, started or contacted, and no profile file was read. CLI entries are PATH lookups, not version checks or host acceptance. For runtime checks of the OS credential store, GitHub CLI login and SSH agent, run: node dist/remote.mjs doctor',
+    limitation: 'Nothing was installed, started or contacted, and no profile file was read. CLI entries are PATH lookups, not version checks or host acceptance. For runtime checks of the OS credential store, GitHub CLI login and SSH agent, run: node plugin/dist/remote.mjs doctor',
   }, null, 2));
 } catch (error) { fail(error.message); }

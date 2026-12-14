@@ -7,9 +7,10 @@ import { checkManifest } from './manifest.mjs';
 
 const OUT = resolve(root, '.build');
 const MARKER = '.remote-build';
-// dist/ is committed (the repository installs directly from GitHub), so clean leaves it to make build.
+// plugin/dist/ is committed (the repository installs directly from GitHub) and is never cleaned; a root dist/
+// is stale output from before the plugin moved into plugin/.
 const CLEAN_DIRECTORIES = [
-  '.test-build', 'build', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache',
+  '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache',
   'node_modules/.cache', 'probe/node_modules/.cache',
 ];
 

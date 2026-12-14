@@ -1,7 +1,7 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { root, readJSON, fail } from './common.mjs';
+import { root, readJSON, fail, PLUGIN_DIR } from './common.mjs';
 
 // package.json is the version and identity authority (docs/releasing.md); host manifests are generated from it.
 const PLUGIN = 'remote';
@@ -32,27 +32,31 @@ export async function packageFiles() {
   const author = { name: pkg.author, url: new URL('.', homepage).href.replace(/\/$/u, '') };
   const identity = { homepage: pkg.homepage, repository: pkg.homepage, license: pkg.license, keywords: KEYWORDS };
   const launch = placeholder => ({ type: 'stdio', command: 'node', args: [`${placeholder}/dist/remote.mjs`] });
+  const source = `./${PLUGIN_DIR}`;
   const result = {
-    'plugin.json': {
+    [`${PLUGIN_DIR}/plugin.json`]: {
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: PLUGIN, version: pkg.version, description: DESCRIPTION, author, ...identity,
       extensions: { 'com.openai': { interface: {
         displayName: 'Remote MCP', shortDescription: 'Project sync over FTP, SFTP, S3 and GitHub', developerName: pkg.author,
         category: 'Productivity', capabilities: ['Read', 'Write'], websiteURL: pkg.homepage,
       } } },
     },
-    '.claude-plugin/plugin.json': { name: PLUGIN, displayName: 'Remote MCP', version: pkg.version, description: DESCRIPTION, author, ...identity },
+    [`${PLUGIN_DIR}/.claude-plugin/plugin.json`]: { name: PLUGIN, displayName: 'Remote MCP', version: pkg.version, description: DESCRIPTION, author, ...identity },
     '.claude-plugin/marketplace.json': {
       name: MARKETPLACE, version: pkg.version, description: 'Remote MCP for Claude Code: named projects and guarded remote filesystem sync.', owner: author,
-      plugins: [{ name: PLUGIN, source: './', description: DESCRIPTION, category: 'Productivity' }],
+      plugins: [{ name: PLUGIN, source, description: DESCRIPTION, category: 'Productivity' }],
     },
     '.agents/plugins/marketplace.json': {
       name: MARKETPLACE, interface: { displayName: `Remote MCP by ${pkg.author}` },
-      plugins: [{ name: PLUGIN, source: { source: 'local', path: './' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }],
+      plugins: [{ name: PLUGIN, source: { source: 'local', path: source }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }],
     },
-    'mcp.json': { $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json', mcpServers: { [PLUGIN]: launch('${PLUGIN_ROOT}') } },
-    '.mcp.json': { mcpServers: { [PLUGIN]: launch('${CLAUDE_PLUGIN_ROOT}') } },
+    [`${PLUGIN_DIR}/mcp.json`]: { $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json', mcpServers: { [PLUGIN]: launch('${PLUGIN_ROOT}') } },
+    [`${PLUGIN_DIR}/.mcp.json`]: { mcpServers: { [PLUGIN]: launch('${CLAUDE_PLUGIN_ROOT}') } },
   };
-  return Object.fromEntries(Object.entries(result).map(([path, value]) => [path, `${format(value)}\n`]));
+  const files = Object.fromEntries(Object.entries(result).map(([path, value]) => [path, `${format(value)}\n`]));
+  // Hosts copy only the plugin directory, so it carries exact copies of the license and notice.
+  for (const name of ['LICENSE', 'NOTICE']) files[`${PLUGIN_DIR}/${name}`] = await readFile(resolve(root, name), 'utf8');
+  return files;
 }
 
 /** The lockfile root mirrors package.json; npm writes it as two-space JSON, so a rewrite changes only these fields. */
@@ -72,6 +76,7 @@ export async function checkPackages(write = false) {
     const current = await readFile(resolve(root, path), 'utf8').catch(() => null);
     if (current === text) continue;
     if (!write) throw new Error(`Generated package drift: ${path}; review package.json then run npm run packages:generate.`);
+    await mkdir(dirname(resolve(root, path)), { recursive: true });
     await writeFile(resolve(root, path), text); changed.push(path);
   }
   if (await lockfile(write)) changed.push('package-lock.json');

@@ -4,8 +4,9 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { fail, sha256, unzip } from './common.mjs';
 
-const REQUIRED = ['package.json', 'plugin.json', 'mcp.json', '.mcp.json', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json',
-  '.agents/plugins/marketplace.json', 'dist/remote.mjs', 'dist/THIRD_PARTY_LICENSES.txt', 'LICENSE', 'NOTICE'];
+const REQUIRED = ['package.json', 'plugin/plugin.json', 'plugin/mcp.json', 'plugin/.mcp.json', 'plugin/.claude-plugin/plugin.json',
+  '.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json', 'plugin/dist/remote.mjs', 'plugin/dist/THIRD_PARTY_LICENSES.txt',
+  'plugin/LICENSE', 'plugin/NOTICE', 'LICENSE', 'NOTICE'];
 
 /** Unpacks a single-root release archive and checks the files every installation needs. */
 export function releaseContents(bytes) {
@@ -18,8 +19,8 @@ export function releaseContents(bytes) {
   const json = name => { try { return JSON.parse(files.get(name)?.data.toString('utf8') ?? 'null'); } catch { problems.push(`${name} is not valid JSON`); return null; } };
   const pkg = json('package.json');
   if (pkg?.name !== '@devsolux/remote' || typeof pkg?.version !== 'string') problems.push('package.json is not the Remote MCP package');
-  for (const name of ['plugin.json', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json']) if (files.has(name) && json(name)?.version !== pkg?.version) problems.push(`${name} version differs from package.json`);
-  if (files.has('dist/remote.mjs') && !(files.get('dist/remote.mjs').mode & 0o111)) problems.push('dist/remote.mjs is not executable');
+  for (const name of ['plugin/plugin.json', 'plugin/.claude-plugin/plugin.json', '.claude-plugin/marketplace.json']) if (files.has(name) && json(name)?.version !== pkg?.version) problems.push(`${name} version differs from package.json`);
+  if (files.has('plugin/dist/remote.mjs') && !(files.get('plugin/dist/remote.mjs').mode & 0o111)) problems.push('plugin/dist/remote.mjs is not executable');
   let sourceManifest = 'absent (plugin package)';
   if (files.has('SOURCE-MANIFEST.json')) {
     const manifest = json('SOURCE-MANIFEST.json');

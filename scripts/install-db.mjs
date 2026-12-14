@@ -52,7 +52,7 @@ try {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'remote-mcp-install-probe-'));
   try {
     const launch = (file, args) => spawnSync(process.execPath, [file, ...args], { cwd: home, encoding: 'utf8', timeout: 30_000, env: isolatedEnv({ REMOTE_MCP_HOME: join(home, 'home') }) });
-    const bundle = join(destination, 'dist', 'remote.mjs');
+    const bundle = join(destination, 'plugin', 'dist', 'remote.mjs');
     const version = launch(bundle, ['--version']);
     if (version.status !== 0 || !version.stdout.includes(release.version)) throw new Error(`The installed runtime failed --version: ${version.stderr.trim().slice(0, 300)}`);
     const config = launch(bundle, ['--check-config']);

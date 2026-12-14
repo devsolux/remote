@@ -10,7 +10,7 @@ const schemaDigests = {
 };
 
 const ajv = new Ajv2020({ allErrors: true });
-const pluginRoot = process.argv[2] ? resolve(process.argv[2]) : root;
+const pluginRoot = process.argv[2] ? resolve(process.argv[2]) : resolve(root, 'plugin');
 for (const [file, digest] of Object.entries(schemaDigests)) {
   const schemaFile = file.replace('.json', '.schema.json');
   const bytes = await readFile(resolve(root, 'schemas/agent-plugins/1.0.0', schemaFile));

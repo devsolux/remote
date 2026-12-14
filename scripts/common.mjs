@@ -31,11 +31,19 @@ export async function onPath(name) {
   return null;
 }
 
+/**
+ * The installable plugin lives in plugin/, apart from the development package.json and lockfile at the
+ * repository root: hosts copy only the plugin directory, and Claude Code installs npm packages for a plugin
+ * whose root holds a package.json and a lockfile. The marketplaces at the root point to ./plugin.
+ */
+export const PLUGIN_DIR = 'plugin';
+export const BUNDLE = `${PLUGIN_DIR}/dist/remote.mjs`;
+export const LICENSES = `${PLUGIN_DIR}/dist/THIRD_PARTY_LICENSES.txt`;
 const HOST_FILES = [
-  '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
-  '.mcp.json', 'plugin.json', 'mcp.json',
+  '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json', `${PLUGIN_DIR}/.claude-plugin/plugin.json`,
+  `${PLUGIN_DIR}/.mcp.json`, `${PLUGIN_DIR}/plugin.json`, `${PLUGIN_DIR}/mcp.json`, `${PLUGIN_DIR}/LICENSE`, `${PLUGIN_DIR}/NOTICE`,
 ];
-const BUNDLE_FILES = ['dist/remote.mjs', 'dist/THIRD_PARTY_LICENSES.txt'];
+const BUNDLE_FILES = [BUNDLE, LICENSES];
 
 /** Complete source release: never private profiles, credentials, baselines, dependency trees, logs or caches. */
 export const RELEASE_ENTRIES = [
@@ -45,13 +53,13 @@ export const RELEASE_ENTRIES = [
   'probe/package.json', 'probe/package-lock.json', 'probe/sdk-client.mjs',
   'src', 'test', 'scripts', 'schemas', 'docs', ...BUNDLE_FILES,
 ];
-/** Installable marketplace root: host manifests, the standalone runtime, notices, documentation and its self-check. */
+/** Installable marketplace root: the marketplaces, the plugin directory, notices, documentation and its self-check. */
 export const PLUGIN_ENTRIES = [
   ...HOST_FILES, 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md',
   'docs', ...BUNDLE_FILES, 'scripts/validate-packaging.mjs',
 ];
 /** Fixed modes keep archives identical across checkouts whose executable bits differ. */
-const EXECUTABLES = new Set(['dist/remote.mjs', 'remote.sh']);
+const EXECUTABLES = new Set([BUNDLE, 'remote.sh']);
 const JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 /** Regular files under the given entries, sorted; links, devices and operating-system junk never enter a release. */
@@ -165,7 +173,7 @@ export function parsePlan(text, label, options = {}) {
   const documents = jsonDocuments(text, options);
   const plan = documents.find(document => document.event === 'plan');
   if (!plan || typeof plan.plan_id !== 'string' || !['push', 'pull'].includes(plan.direction) || typeof plan.project !== 'string') {
-    throw new Error(`${label} holds no plan. Save one with: node dist/remote.mjs push|pull PROJECT > preview.json`);
+    throw new Error(`${label} holds no plan. Save one with: node plugin/dist/remote.mjs push|pull PROJECT > preview.json`);
   }
   const pages = documents.filter(document => document.event === 'plan_page' && document.plan_id === plan.plan_id);
   const entries = [plan, ...pages].flatMap(document => document.entries?.items ?? []);

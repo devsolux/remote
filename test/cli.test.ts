@@ -10,7 +10,7 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const bundle = path.join(root, 'dist', 'remote.mjs');
+const bundle = path.join(root, 'plugin', 'dist', 'remote.mjs');
 // Commands that store or read credentials run the same CLI code through a test entry with a file-backed test key
 // protector, so the suite never writes to the developer's or CI runner's real OS credential store.
 const testEntry = fileURLToPath(new URL('./helpers/cli-entry.js', import.meta.url));

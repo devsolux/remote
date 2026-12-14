@@ -24,7 +24,7 @@ const key = entry => `${entry.kind}:${entry.path}`;
 const content = entry => JSON.stringify([entry.action ?? null, entry.source_hash ?? null, entry.target_hash ?? null, entry.resolves_conflict ?? null, entry.status ?? null]);
 
 function cli(args, config) {
-  const result = spawnSync(process.execPath, [resolve(root, 'dist/remote.mjs'), ...(config ? ['--config', config] : []), ...args],
+  const result = spawnSync(process.execPath, [resolve(root, 'plugin/dist/remote.mjs'), ...(config ? ['--config', config] : []), ...args],
     { cwd: root, encoding: 'utf8', timeout: 15 * 60_000, maxBuffer: 512 * 1024 * 1024 });
   if (result.error) throw result.error;
   return result;
@@ -69,7 +69,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       reviewed: counts(plan), fresh: { ...counts(fresh.plan), expires_at: fresh.plan.expires_at },
       drift: Object.fromEntries(Object.entries(drift).map(([name, list]) => [name, list.slice(0, 50)])),
       next: status === 'PREFLIGHT_PASSED'
-        ? `node dist/remote.mjs ${values.config ? `--config "${values.config}" ` : ''}${plan.direction} ${plan.project} --apply${overwrite ? ' --overwrite-conflicts' : ''}`
+        ? `node plugin/dist/remote.mjs ${values.config ? `--config "${values.config}" ` : ''}${plan.direction} ${plan.project} --apply${overwrite ? ' --overwrite-conflicts' : ''}`
         : 'Review the differences, save a new preview and audit it again (make run-audit).',
       limitation: 'The fresh preview is read-only and its plan is discarded. --apply plans again and rechecks before writing, so changes after this preflight still block or differ.',
     }, null, 2));

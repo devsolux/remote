@@ -5,7 +5,7 @@ import { fail, readPlan } from './common.mjs';
 
 /**
  * Offline owner review of a saved push/pull preview and, optionally, the apply records filed after it
- * (`node dist/remote.mjs push PROJECT --apply > runs/NAME.json 2>&1`). It reads files only: no profile, provider or host
+ * (`node plugin/dist/remote.mjs push PROJECT --apply > runs/NAME.json 2>&1`). It reads files only: no profile, provider or host
  * is contacted and nothing is written. Findings are a report for the owner, not enforcement.
  */
 const RANK = { high: 0, medium: 1, low: 2, info: 3 };

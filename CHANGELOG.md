@@ -2,12 +2,24 @@
 
 ## Unreleased
 
-- The repository installs directly from GitHub: the bundled runtime and its
-  license file in `dist/` are now committed, so `claude plugin marketplace add
-  devsolux/remote`, `codex plugin marketplace add devsolux/remote` and
-  `agy plugin install https://github.com/devsolux/remote` get a working plugin.
-  CI fails when a fresh build differs from the committed files, and `make clean`
-  keeps `dist/`.
+- The repository installs directly from GitHub: `claude plugin marketplace add
+  devsolux/remote` and `codex plugin marketplace add devsolux/remote` get a working
+  plugin with the prebuilt runtime. CI fails when a fresh build differs from the
+  committed files.
+- The plugin moved into its own `plugin/` folder: the host manifests,
+  `plugin/dist/remote.mjs`, its license inventory, and copies of `LICENSE` and
+  `NOTICE`. The repository root is now only the marketplace, so hosts copy about
+  2 MB instead of the whole repository, and Claude Code no longer installs about
+  95 MB of development packages from the root `package.json` and lockfile.
+  Packaging validation rejects any `package.json`, lockfile or other unexpected
+  file in `plugin/`.
+  - Run the CLI as `node plugin/dist/remote.mjs` from a clone.
+  - Antigravity installs the `plugin/` folder of a clone
+    (`agy plugin install ./remote/plugin`); its GitHub-URL install takes only a
+    plugin at the repository root.
+  - Release ZIPs mirror the repository layout from the next release on.
+  - `make clean` removes a stale root `dist/` from earlier builds and keeps
+    `plugin/`.
 - The README is rewritten around GitHub installation, with the verification status
   of each host.
 - Fixed two test failures seen only on CI runners: gh discovery assumed no `gh` in

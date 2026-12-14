@@ -20,8 +20,8 @@ can use forward slashes, for example `C:/Users/Alice/projects/website`.
 From the extracted release directory:
 
 ```bash
-node dist/remote.mjs init
-node dist/remote.mjs --check-config
+node plugin/dist/remote.mjs init
+node plugin/dist/remote.mjs --check-config
 ```
 
 `init` creates private storage and this configuration, without creating credentials:
@@ -57,8 +57,8 @@ Project roots cannot contain or be inside that directory.
 Global CLI options precede the command:
 
 ```bash
-node dist/remote.mjs --config /absolute/private/policy.json init --allow-write
-node dist/remote.mjs --config /absolute/private/policy.json project list
+node plugin/dist/remote.mjs --config /absolute/private/policy.json init --allow-write
+node plugin/dist/remote.mjs --config /absolute/private/policy.json project list
 ```
 
 A missing default config starts MCP with no file or remote access. A missing explicit
@@ -147,12 +147,12 @@ from before the change is refused: plans bind to the authenticated identity.
 ## Operator commands
 
 ```bash
-node dist/remote.mjs remote add website-origin < github-remote.json
-node dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
-node dist/remote.mjs remote list
-node dist/remote.mjs project list
-node dist/remote.mjs credential list
-node dist/remote.mjs doctor
+node plugin/dist/remote.mjs remote add website-origin < github-remote.json
+node plugin/dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
+node plugin/dist/remote.mjs remote list
+node plugin/dist/remote.mjs project list
+node plugin/dist/remote.mjs credential list
+node plugin/dist/remote.mjs doctor
 ```
 
 `remote add` reads one nonsecret definition object from stdin. `project add` takes
@@ -227,7 +227,7 @@ connecting. Import credentials through a password-manager pipe or a private UTF-
 file. In POSIX shells:
 
 ```bash
-node dist/remote.mjs credential set NAME < /private/path/credential.json
+node plugin/dist/remote.mjs credential set NAME < /private/path/credential.json
 ```
 
 On Windows, `cmd.exe` supports equivalent redirection, including from PowerShell:
@@ -239,7 +239,7 @@ cmd /d /c "node dist\remote.mjs credential set NAME < C:\Private\credential.json
 Quote actual paths that contain spaces. PowerShell 7 also supports a UTF-8 text pipe:
 
 ```powershell
-Get-Content -Raw -Encoding utf8 C:\Private\credential.json | node dist/remote.mjs credential set NAME
+Get-Content -Raw -Encoding utf8 C:\Private\credential.json | node plugin/dist/remote.mjs credential set NAME
 ```
 
 Remove temporary imports after use. Do not put real secrets in command arguments,

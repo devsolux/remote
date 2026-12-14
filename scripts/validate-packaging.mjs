@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 // These are repository invariants, not a replacement for either host's validator.
-// Run from any working directory; marketplace paths resolve from the repository.
+// Run from any working directory; marketplace paths resolve from the repository (or extracted package) root.
 const root = await realpath(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 
 async function packageFile(path) {
@@ -38,25 +38,46 @@ function exactKeys(value, expected, label) {
   assert.deepEqual(Object.keys(value).sort(), [...expected].sort(), `Unexpected keys in ${label}`);
 }
 
+// The installable plugin is plugin/; package.json and its lockfile stay at the repository root. Hosts copy
+// only the plugin directory, and Claude Code installs npm packages for a plugin whose root holds a
+// package.json and a lockfile, so the plugin directory holds the manifests, the bundle and notices only.
+const PLUGIN_DIR = 'plugin';
+const JUNK = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+const listing = async path => (await readdir(resolve(root, path))).filter(item => !JUNK.has(item.toLowerCase())).sort();
 const unsupportedComponents = new Set([
   '.antigravity-plugin', '.app.json', '.codex-plugin', '.cursor-plugin', '.dsh', '.lsp.json', '.plugin',
   'agents', 'auth.json', 'channels', 'commands', 'hooks', 'hooks.json', 'lsp', 'monitors',
   'output-styles', 'rules', 'settings.json', 'skills',
 ]);
-for (const item of await readdir(root)) {
+const dependencyFiles = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'bun.lock', 'bun.lockb', 'yarn.lock', 'pnpm-lock.yaml', 'node_modules']);
+const pluginEntries = await listing(PLUGIN_DIR);
+for (const item of pluginEntries) {
   const name = item.toLowerCase();
+  assert(!dependencyFiles.has(name), `${PLUGIN_DIR}/${item} must not exist: hosts would install npm packages into every plugin copy`);
   assert(!unsupportedComponents.has(name) && !name.startsWith('com.'), `Unexpected plugin component: ${item}`);
+}
+assert.deepEqual(pluginEntries, ['.claude-plugin', '.mcp.json', 'LICENSE', 'NOTICE', 'dist', 'mcp.json', 'plugin.json'].sort(),
+  `${PLUGIN_DIR}/ must hold only the host manifests, the bundled runtime and its notices`);
+assert.deepEqual(await listing(`${PLUGIN_DIR}/.claude-plugin`), ['plugin.json'], `Unexpected files in ${PLUGIN_DIR}/.claude-plugin`);
+assert.deepEqual(await listing(`${PLUGIN_DIR}/dist`), ['THIRD_PARTY_LICENSES.txt', 'remote.mjs'], `${PLUGIN_DIR}/dist must hold exactly remote.mjs and THIRD_PARTY_LICENSES.txt; run make build`);
+// The repository root is a marketplace, not a plugin: no stale manifests that a host could load from it.
+for (const stale of ['plugin.json', 'mcp.json', '.mcp.json', '.claude-plugin/plugin.json']) {
+  await assert.rejects(lstat(resolve(root, stale)), { code: 'ENOENT' }, `${stale} belongs in ${PLUGIN_DIR}/, not the marketplace root`);
+}
+for (const name of ['LICENSE', 'NOTICE']) {
+  const [original, copy] = await Promise.all([readFile(await packageFile(name)), readFile(await packageFile(`${PLUGIN_DIR}/${name}`))]);
+  assert(original.equals(copy), `${PLUGIN_DIR}/${name} must be an exact copy of ${name}`);
 }
 
 const [pkg, portable, claude, codexMarketplace, claudeMarketplace, codexMcp, claudeMcp] =
   await Promise.all([
     readJson('package.json'),
-    readJson('plugin.json'),
-    readJson('.claude-plugin/plugin.json'),
+    readJson(`${PLUGIN_DIR}/plugin.json`),
+    readJson(`${PLUGIN_DIR}/.claude-plugin/plugin.json`),
     readJson('.agents/plugins/marketplace.json'),
     readJson('.claude-plugin/marketplace.json'),
-    readJson('mcp.json'),
-    readJson('.mcp.json'),
+    readJson(`${PLUGIN_DIR}/mcp.json`),
+    readJson(`${PLUGIN_DIR}/.mcp.json`),
   ]);
 
 assert.equal(pkg.name, '@devsolux/remote');
@@ -98,14 +119,14 @@ for (const marketplace of [codexMarketplace, claudeMarketplace]) {
   const entry = marketplace.plugins[0];
   assert.equal(entry.name, portable.name);
   const source = typeof entry.source === 'string' ? entry.source : entry.source.path;
-  assert.equal(source, './', 'The marketplace must install the complete plugin root');
-  assert.equal(resolve(root, source), root);
+  assert.equal(source, `./${PLUGIN_DIR}`, `The marketplace must install the ${PLUGIN_DIR} directory`);
+  assert.equal(resolve(root, source), resolve(root, PLUGIN_DIR));
   assert.equal(entry.category, 'Productivity');
 }
 exactKeys(claudeMarketplace.plugins[0], ['name', 'source', 'description', 'category'], 'Claude marketplace entry');
-assert.equal(claudeMarketplace.plugins[0].source, './');
+assert.equal(claudeMarketplace.plugins[0].source, `./${PLUGIN_DIR}`);
 exactKeys(codexMarketplace.plugins[0], ['name', 'source', 'policy', 'category'], 'Codex marketplace entry');
-assert.deepEqual(codexMarketplace.plugins[0].source, { source: 'local', path: './' });
+assert.deepEqual(codexMarketplace.plugins[0].source, { source: 'local', path: `./${PLUGIN_DIR}` });
 assert.deepEqual(codexMarketplace.plugins[0].policy, {
   installation: 'AVAILABLE',
   authentication: 'ON_INSTALL',
@@ -126,7 +147,7 @@ for (const [config, placeholder] of [
   }, 'Both hosts must launch the same bundled server directly');
 }
 
-const bundle = await packageFile('dist/remote.mjs');
+const bundle = await packageFile(`${PLUGIN_DIR}/dist/remote.mjs`);
 const syntax = spawnSync(process.execPath, ['--check', bundle], { encoding: 'utf8' });
 assert.equal(syntax.status, 0, syntax.stderr || 'Bundled server failed the Node.js syntax check');
 

@@ -102,7 +102,7 @@ test('production key protectors are chosen by platform only; unsupported platfor
   const unsupported = defaultKeyProtector('aix');
   assert.equal((await unsupported.status()).state, 'unavailable');
   await assert.rejects(unsupported.read({ homeId: '00000000-0000-4000-8000-000000000000', dataDirectory: os.tmpdir() }), state('unavailable'));
-  const bundle = await readFile(fileURLToPath(new URL('../../dist/remote.mjs', import.meta.url)), 'utf8');
+  const bundle = await readFile(fileURLToPath(new URL('../../plugin/dist/remote.mjs', import.meta.url)), 'utf8');
   assert(!bundle.includes('test-memory') && !bundle.includes('TEST_KEY_PROTECTOR_DIR'), 'test protectors are not part of the distributed bundle');
 });
 

@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "remote",
-      "source": "./",
+      "source": "./plugin",
       "description": "Remote MCP: named projects, guarded push/pull over FTP, SFTP, S3 and GitHub, plus local file and process tools.",
       "category": "Productivity"
     }

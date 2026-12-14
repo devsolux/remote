@@ -13,7 +13,7 @@ and process tools.
 
 Every change is previewed before it is applied, credentials never reach the
 model, and each project carries its own explicit permissions. One bundled
-runtime, `dist/remote.mjs`, serves Claude Code, Codex, Antigravity and any other
+runtime, `plugin/dist/remote.mjs`, serves Claude Code, Codex, Antigravity and any other
 stdio MCP client.
 
 - **Plugin** `remote` · **Marketplace** `devsolux-remote` · **Repository** [github.com/devsolux/remote](https://github.com/devsolux/remote)
@@ -68,16 +68,18 @@ connection and without a credential store.
 
 ## Installation
 
-The repository root is the plugin. Host marketplaces install it straight from
-GitHub, including the prebuilt runtime in `dist/`; no build step is needed.
+The repository is a plugin marketplace, and its `plugin/` folder is the plugin:
+the host manifests, the prebuilt runtime `plugin/dist/remote.mjs` and its license
+notices, about 2 MB in all. Hosts install it straight from GitHub with no build
+step and no npm packages.
 
 | Host | Install source | Checked in this repository |
 | --- | --- | --- |
-| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add from GitHub, install and MCP connection |
+| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add, install and MCP connection from a local clone |
 | Codex CLI | `devsolux/remote` | 0.177.4: manifests, loader and command forms; GitHub sources follow OpenAI's documentation |
 | Codex in the ChatGPT desktop app | `devsolux/remote` | Manifests and catalog; desktop route not run |
-| Antigravity CLI 1.5.9+ | `https://github.com/devsolux/remote` | Portable manifest schema; CLI not run |
-| Any stdio MCP client | `node /absolute/path/to/dist/remote.mjs` | Standalone bundle relocation |
+| Antigravity CLI 1.5.9+ | The `plugin/` folder of a clone or release | Portable manifest schema; CLI not run |
+| Any stdio MCP client | `node /absolute/path/to/plugin/dist/remote.mjs` | Standalone bundle relocation |
 
 The [verification record](docs/verification.md) lists exactly what was run for
 each host.
@@ -90,15 +92,7 @@ claude plugin install remote@devsolux-remote
 ```
 
 Start a new session (or run `/reload-plugins`) and look for the plugin's `remote`
-server in `/mcp`.
-
-Claude Code installs the npm packages pinned in a plugin's `package.json` and
-lockfile into its plugin cache, with install scripts disabled. The repository
-root also holds the development toolchain, so a GitHub install downloads about
-95 MB of pinned build tools that the bundled server never loads. The
-[release ZIP](#pinned-install-from-a-release) has no lockfile and skips this step.
-
-To update, refresh the marketplace and the plugin, then restart:
+server in `/mcp`. To update, refresh the marketplace and the plugin, then restart:
 
 ```bash
 claude plugin marketplace update devsolux-remote
@@ -127,14 +121,18 @@ install `remote`. The server runs locally, so use a local Codex session.
 
 ### Antigravity CLI
 
+Antigravity's GitHub-URL install takes a whole repository, and this repository's
+plugin lives in `plugin/`, so install that folder from a clone:
+
 ```bash
-agy plugin install https://github.com/devsolux/remote
+git clone https://github.com/devsolux/remote.git
+agy plugin install ./remote/plugin
 agy plugin list --json
 ```
 
-Antigravity loads the portable `plugin.json` and `mcp.json`. It ignores the
-Claude-specific `.mcp.json` and the contributor `AGENTS.md`, which
-`agy plugin validate` may report as warnings. Remove the plugin with
+Antigravity loads the portable `plugin.json` and `mcp.json` and ignores the
+Claude-specific `.mcp.json`, which `agy plugin validate` may report as a warning.
+To update, pull the clone and install again. Remove the plugin with
 `agy plugin uninstall remote`.
 
 ### Other MCP clients
@@ -143,7 +141,8 @@ Any client that can start a local stdio server can run the bundle with Node.js.
 Clone the repository (or extract a release ZIP, below) and configure:
 
 - **Command:** the absolute path to your `node` executable
-- **Argument:** the absolute path to `dist/remote.mjs`
+- **Argument:** the absolute path to `plugin/dist/remote.mjs` (`dist/remote.mjs` in
+  the 2.0.0 release ZIP)
 
 For example, in DeepSeek Harness Desktop, add a server named `remote` with
 transport `stdio` in the MCP settings.
@@ -163,8 +162,10 @@ claude plugin marketplace add ./remote-plugin-2.0.0
 ```
 
 Keep the extracted folder in place. Codex registers it the same way
-(`codex plugin marketplace add ./remote-plugin-2.0.0`), and Antigravity installs
-it with `agy plugin install ./remote-plugin-2.0.0`.
+(`codex plugin marketplace add ./remote-plugin-2.0.0`). The 2.0.0 ZIP keeps the
+plugin, including `dist/remote.mjs`, at the top level of the extracted folder, so
+Antigravity installs it with `agy plugin install ./remote-plugin-2.0.0`. Later
+releases use the repository's layout, with the plugin in `plugin/`.
 
 ## Quick start
 
@@ -178,16 +179,16 @@ version as the installed plugin.
 ```bash
 git clone https://github.com/devsolux/remote.git
 cd remote
-node dist/remote.mjs --version
+node plugin/dist/remote.mjs --version
 ```
 
-The examples below run from this directory. An extracted release ZIP works the
-same way.
+The examples below run from this directory. From an extracted 2.0.0 release ZIP,
+run `node dist/remote.mjs` instead.
 
 ### 2. Create the configuration
 
 ```bash
-node dist/remote.mjs init --allow-write
+node plugin/dist/remote.mjs init --allow-write
 ```
 
 This creates `config.json` in the private home. `--allow-write` enables local file
@@ -209,7 +210,7 @@ Save a nonsecret definition, for example `github-remote.json`:
 ```
 
 ```bash
-node dist/remote.mjs remote add website-origin < github-remote.json
+node plugin/dist/remote.mjs remote add website-origin < github-remote.json
 ```
 
 The repository and branch must already exist, and each sync becomes one non-force
@@ -221,7 +222,7 @@ else is stored:
 
 ```bash
 gh auth login --hostname github.com
-node dist/remote.mjs doctor
+node plugin/dist/remote.mjs doctor
 ```
 
 Without GitHub CLI, add `"credential": "github-main"` to the definition and save a
@@ -236,8 +237,8 @@ shaped like this:
 ```
 
 ```bash
-node dist/remote.mjs credential set github-main < /private/path/github-credential.json
-node dist/remote.mjs credential list
+node plugin/dist/remote.mjs credential set github-main < /private/path/github-credential.json
+node plugin/dist/remote.mjs credential list
 ```
 
 Credential commands print names, types and storage state, never secret values.
@@ -249,8 +250,8 @@ server), commands that need it stop with guidance instead of falling back.
 ### 4. Register the project
 
 ```bash
-node dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
-node dist/remote.mjs --check-config
+node plugin/dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
+node plugin/dist/remote.mjs --check-config
 ```
 
 The project directory becomes an approved local root automatically.
@@ -261,18 +262,18 @@ require the global `allowWrite` and the project's `allowPull`.
 
 Restart the host's MCP connection after changing configuration, then ask it to
 call `get_config` and `project_list` to confirm the effective permissions.
-`node dist/remote.mjs doctor` checks the credential store, GitHub CLI login, SSH
+`node plugin/dist/remote.mjs doctor` checks the credential store, GitHub CLI login, SSH
 agent and each remote's prerequisites without printing secrets.
 
 ## Daily use
 
 ```bash
-node dist/remote.mjs project list
-node dist/remote.mjs status website
-node dist/remote.mjs pull website
-node dist/remote.mjs pull website --apply
-node dist/remote.mjs push website
-node dist/remote.mjs push website --apply --message "Update website content"
+node plugin/dist/remote.mjs project list
+node plugin/dist/remote.mjs status website
+node plugin/dist/remote.mjs pull website
+node plugin/dist/remote.mjs pull website --apply
+node plugin/dist/remote.mjs push website
+node plugin/dist/remote.mjs push website --apply --message "Update website content"
 ```
 
 `push` and `pull` **preview by default**. `--apply` computes a fresh preview in the
@@ -290,9 +291,9 @@ leave completed transfers, so check `status` before retrying.
 Each project has its own directory, remote, permissions and baseline:
 
 ```bash
-node dist/remote.mjs remote add assets-origin < s3-remote.json
-node dist/remote.mjs project add assets --local /absolute/path/to/assets --remote assets-origin --allow-push
-node dist/remote.mjs push assets
+node plugin/dist/remote.mjs remote add assets-origin < s3-remote.json
+node plugin/dist/remote.mjs project add assets --local /absolute/path/to/assets --remote assets-origin --allow-push
+node plugin/dist/remote.mjs push assets
 ```
 
 Status and planning read bounded remote file contents to compare hashes, so they
@@ -358,7 +359,7 @@ its limits, and report vulnerabilities privately as described there.
 ## Upgrading from 1.0.0
 
 Version 2.0.0 no longer reads the plaintext `credentials.json` used by 1.0.0.
-Add each credential again with `node dist/remote.mjs credential set NAME`
+Add each credential again with `node plugin/dist/remote.mjs credential set NAME`
 (through stdin), delete the old `credentials.json` from the Remote MCP home, and
 rotate those secrets: deleting a file does not erase copies on SSDs, in snapshots
 or in backups. Remote definitions refer to credentials by name, so they work
@@ -370,7 +371,7 @@ again once each credential is re-added, and sync baselines carry over. See the
 ```bash
 make setup          # install the pinned toolchain (network)
 make check          # types, all tests, bundle reproducibility, manifests, schemas
-make build          # rebuild dist/ and regenerate manifests, schemas and SOURCE-MANIFEST.json
+make build          # rebuild plugin/ (runtime and manifests), schemas and SOURCE-MANIFEST.json
 make dist           # client plugin ZIP and SHA-256 checksum in .build/
 make publish-check  # gate before every push
 ```
@@ -380,10 +381,11 @@ process, MCP and sync services, real loopback FTP/FTPS and SFTP transfers, S3
 endpoint isolation, both GitHub transports, standalone bundle relocation, and
 offline validation against the pinned Agent Plugins schemas.
 
-`package.json` is the only version authority. `dist/` is committed so hosts can
-install from GitHub; rebuild it with `make build` and commit it with the source
-change that produced it. CI runs the full check on Ubuntu, macOS and Windows and
-fails when a fresh build differs from the committed files. Coding agents follow
+`package.json` is the only version authority. `plugin/` is generated and committed
+so hosts can install from GitHub; rebuild it with `make build` and commit it with
+the source change that produced it. It never holds a `package.json` or lockfile,
+so hosts install no npm packages. CI runs the full check on Ubuntu, macOS and
+Windows and fails when a fresh build differs from the committed files. Coding agents follow
 [AGENTS.md](AGENTS.md); maintainers follow the [release procedure](docs/releasing.md).
 
 ## Documentation
@@ -400,5 +402,5 @@ fails when a fresh build differs from the committed files. Coding agents follow
 ## License
 
 [MIT](LICENSE). Bundled third-party licenses are listed in
-[`dist/THIRD_PARTY_LICENSES.txt`](dist/THIRD_PARTY_LICENSES.txt); see also
+[`plugin/dist/THIRD_PARTY_LICENSES.txt`](plugin/dist/THIRD_PARTY_LICENSES.txt); see also
 [NOTICE](NOTICE).

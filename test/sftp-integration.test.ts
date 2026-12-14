@@ -70,7 +70,7 @@ async function fixture(t: TestContext, badPin = false) {
   // Running a lone copied bundle outside node_modules exposes missing bundled
   // dependencies or accidental reliance on the development checkout. Preserve
   // the distributed dist/ layout so installation protection covers its own tree.
-  await copyFile(path.join(repository, 'dist', 'remote.mjs'), bundle);
+  await copyFile(path.join(repository, 'plugin', 'dist', 'remote.mjs'), bundle);
   const config = path.join(base, 'private profile', 'config.json');
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_PATH: '' };
   for (const key of Object.keys(env)) if (key.startsWith('REMOTE_MCP_')) delete env[key];

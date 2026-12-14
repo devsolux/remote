@@ -39,10 +39,10 @@ const change = (file: string, source: string, extra: Record<string, unknown> = {
 test('release archives round-trip with fixed modes and refuse unsafe entry names', async () => {
   const { collectFiles, zipFiles, unzip } = await common();
   await assert.rejects(collectFiles(['README.md', 'readme.md']), /case-insensitive filesystems/);
-  const archive = await zipFiles(['package.json', 'dist/remote.mjs'], 'remote-test');
-  assert.deepEqual(await zipFiles(['package.json', 'dist/remote.mjs'], 'remote-test'), archive, 'archives are deterministic');
+  const archive = await zipFiles(['package.json', 'plugin/dist/remote.mjs'], 'remote-test');
+  assert.deepEqual(await zipFiles(['package.json', 'plugin/dist/remote.mjs'], 'remote-test'), archive, 'archives are deterministic');
   const entries = unzip(archive);
-  assert.deepEqual(entries.map(entry => entry.name), ['remote-test/package.json', 'remote-test/dist/remote.mjs']);
+  assert.deepEqual(entries.map(entry => entry.name), ['remote-test/package.json', 'remote-test/plugin/dist/remote.mjs']);
   assert.deepEqual(entries[0]?.data, await readFile(path.join(root, 'package.json')));
   assert.equal(entries[1]?.mode, 0o755); assert.equal(entries[0]?.mode, 0o644);
   assert.throws(() => unzip(Buffer.from('not a zip')), /end-of-central-directory/);
@@ -61,16 +61,16 @@ test('clean removes generated directories and leaves installed packages, configu
   for (const name of ['archive.mjs', 'common.mjs', 'packages.mjs', 'manifest.mjs']) {
     await copyFile(path.join(root, 'scripts', name), path.join(scripts, name));
   }
-  const generated = ['.build', '.test-build', 'build', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache', 'node_modules/.cache', 'probe/node_modules/.cache'];
+  const generated = ['.build', '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache', 'node_modules/.cache', 'probe/node_modules/.cache'];
   for (const name of generated) {
     await mkdir(path.join(project, name), { recursive: true });
     await writeFile(path.join(project, name, 'generated'), 'output');
   }
   await writeFile(path.join(project, 'node_modules', 'installed'), 'dependency');
   await writeFile(path.join(project, '.env'), 'fixture');
-  // The committed runtime is not build output that clean may delete.
-  await mkdir(path.join(project, 'dist'));
-  await writeFile(path.join(project, 'dist', 'remote.mjs'), 'committed runtime');
+  // The committed runtime in plugin/dist/ is not build output that clean may delete; a root dist/ is.
+  await mkdir(path.join(project, 'plugin', 'dist'), { recursive: true });
+  await writeFile(path.join(project, 'plugin', 'dist', 'remote.mjs'), 'committed runtime');
 
   const clean = () => spawnSync(process.execPath, [path.join(scripts, 'archive.mjs'), 'clean'], { encoding: 'utf8' });
   const unmarked = clean();
@@ -96,7 +96,7 @@ test('clean removes generated directories and leaves installed packages, configu
   for (const name of generated) await assert.rejects(lstat(path.join(project, name)), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(project, '.env'), 'utf8'), 'fixture');
   assert.equal(await readFile(path.join(project, 'node_modules', 'installed'), 'utf8'), 'dependency');
-  assert.equal(await readFile(path.join(project, 'dist', 'remote.mjs'), 'utf8'), 'committed runtime');
+  assert.equal(await readFile(path.join(project, 'plugin', 'dist', 'remote.mjs'), 'utf8'), 'committed runtime');
   assert.equal(clean().stdout.trim(), 'Nothing to clean.');
 });
 
@@ -146,5 +146,5 @@ test('run audit passes a clean preview and flags overwrites, partial pages and u
 test('generated host manifests match package.json', () => {
   const result = script('packages.mjs', ['--check']);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /6 host package files and the lockfile root match package\.json/);
+  assert.match(result.stdout, /8 host package files and the lockfile root match package\.json/);
 });

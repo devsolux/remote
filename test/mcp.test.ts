@@ -12,7 +12,7 @@ import metadata from '../package.json' with { type: 'json' };
 import { writePrivateJson } from '../src/profile-store.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const bundle = path.join(root, 'dist', 'remote.mjs');
+const bundle = path.join(root, 'plugin', 'dist', 'remote.mjs');
 // Real startup protects the installation tree; approved workspaces must be outside it.
 const fixtureRoot = path.dirname(root);
 

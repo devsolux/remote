@@ -2,6 +2,7 @@ node_modules/
 .test-build/
 coverage/
 /build/
+/dist/
 artifacts/
 .build/
 /.cache/

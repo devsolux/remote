@@ -63,14 +63,14 @@ test-sdk: build ## Explicit optional-SDK test: official MCP client against the b
 	$(NODE) scripts/test-sdk.mjs
 
 run-audit: ## Offline owner review of a saved push/pull preview and its apply records (PROPOSAL=file [RUNS=dir] [NOW=iso]); reads files only, exits 1 on high findings
-	@[ -n "$(PROPOSAL)" ] || { echo "Usage: make run-audit PROPOSAL=path/to/preview.json [RUNS=apply-record-dir] [NOW=2026-10-28T12:00:00Z]  (save a preview with: node dist/remote.mjs push PROJECT > preview.json)" >&2; exit 2; }
+	@[ -n "$(PROPOSAL)" ] || { echo "Usage: make run-audit PROPOSAL=path/to/preview.json [RUNS=apply-record-dir] [NOW=2026-10-28T12:00:00Z]  (save a preview with: node plugin/dist/remote.mjs push PROJECT > preview.json)" >&2; exit 2; }
 	$(NODE) scripts/run-audit.mjs --proposal "$(PROPOSAL)" $(if $(RUNS),--runs "$(RUNS)") $(if $(NOW),--now "$(NOW)")
 
 preflight: ## Read-only drift check before the one --apply (PROPOSAL=file [ENDPOINT=locator] [CONFIG=file]); contacts only that project's remote, writes nothing
 	@[ -n "$(PROPOSAL)" ] || { echo "Usage: make preflight PROPOSAL=path/to/preview.json [ENDPOINT=sftp://host:22] [CONFIG=/absolute/config.json]" >&2; exit 2; }
 	$(NODE) scripts/schedule-preflight.mjs --proposal "$(PROPOSAL)" $(if $(ENDPOINT),--endpoint "$(ENDPOINT)") $(if $(CONFIG),--config "$(CONFIG)")
 
-build: ## Compile dist/, then regenerate host plugin manifests, tool schemas and SOURCE-MANIFEST.json from package.json and the bundle
+build: ## Compile plugin/dist/, then regenerate host plugin manifests, tool schemas and SOURCE-MANIFEST.json from package.json and the bundle
 	$(NPM) run build
 	$(NPM) run packages:generate
 	$(NODE) scripts/schemas.mjs --write
@@ -106,7 +106,7 @@ clean: ## Clear repository-local build output, release archives, coverage and ca
 host-validate: build ## Run the installed Claude CLI's static marketplace and plugin manifest checks
 	@command -v claude >/dev/null || { echo "Claude CLI is required" >&2; exit 1; }
 	claude plugin validate --strict .claude-plugin/marketplace.json
-	claude plugin validate --strict .claude-plugin/plugin.json
+	claude plugin validate --strict plugin/.claude-plugin/plugin.json
 
 install-claude: install-claude-local ## Build and install the local Claude marketplace plugin
 
@@ -146,12 +146,12 @@ pack-release: ## Pack the complete source ZIP and checksum in artifacts/ (refuse
 	$(NPM) run pack:release
 
 check-config: ## Print the effective operator configuration without starting MCP (reads the private profile, never secrets)
-	@[ -f dist/remote.mjs ] || { echo "dist/remote.mjs is missing; run make build" >&2; exit 1; }
-	$(NODE) dist/remote.mjs --check-config
+	@[ -f plugin/dist/remote.mjs ] || { echo "plugin/dist/remote.mjs is missing; run make build" >&2; exit 1; }
+	$(NODE) plugin/dist/remote.mjs --check-config
 
 version: ## Print the package version and the bundled runtime version
 	@echo "package.json: $(VERSION)"
-	@$(NODE) dist/remote.mjs --version
+	@$(NODE) plugin/dist/remote.mjs --version
 
 deps-audit: ## Explicit network step: npm audit of the locked dependency tree (the bundle ships every runtime dependency)
 	$(NPM) audit --audit-level=moderate

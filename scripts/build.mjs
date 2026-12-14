@@ -31,7 +31,7 @@ const pureJavaScriptSsh = {
 const result = await build({
   absWorkingDir: root,
   entryPoints: ['src/index.ts'],
-  outfile: 'dist/remote.mjs',
+  outfile: 'plugin/dist/remote.mjs',
   bundle: true,
   platform: 'node',
   target: 'node24',
@@ -127,8 +127,8 @@ for (const location of [...packages].sort()) {
   }
 }
 const outputs = [
-  ['dist/remote.mjs', result.outputFiles[0].contents],
-  ['dist/THIRD_PARTY_LICENSES.txt', Buffer.from(notices.join('\n'))],
+  ['plugin/dist/remote.mjs', result.outputFiles[0].contents],
+  ['plugin/dist/THIRD_PARTY_LICENSES.txt', Buffer.from(notices.join('\n'))],
 ];
 for (const [file, bytes] of outputs) {
   const absolute = resolve(root, file);
@@ -138,6 +138,6 @@ for (const [file, bytes] of outputs) {
     await writeFile(absolute, bytes);
   }
 }
-if (!check) await chmod(resolve(root, 'dist/remote.mjs'), 0o755);
+if (!check) await chmod(resolve(root, 'plugin/dist/remote.mjs'), 0o755);
 console.log(check ? 'Generated runtime bundle and licenses match the source.'
-  : `Built standalone dist/remote.mjs (${result.outputFiles[0].contents.length} bytes) and ${packages.size} bundled dependency licenses.`);
+  : `Built standalone plugin/dist/remote.mjs (${result.outputFiles[0].contents.length} bytes) and ${packages.size} bundled dependency licenses.`);

@@ -17,14 +17,14 @@ try {
     // A fresh private home: no roots, projects or credentials, so the probe proves the closed default.
     const base = await mkdtemp(join(await realpath(tmpdir()), 'remote-mcp-sdk-probe-'));
     try {
-      const result = await probe({ command: process.execPath, args: [resolve(root, 'dist/remote.mjs')], cwd: base, env: isolatedEnv({ REMOTE_MCP_HOME: join(base, 'home') }) });
+      const result = await probe({ command: process.execPath, args: [resolve(root, 'plugin/dist/remote.mjs')], cwd: base, env: isolatedEnv({ REMOTE_MCP_HOME: join(base, 'home') }) });
       if (result.server?.name !== 'remote' || result.server?.version !== pkg.version) throw new Error(`Unexpected server identity through the SDK: ${JSON.stringify(result.server)}`);
       if (result.tools.length !== 22 || expected.some(name => !result.tools.includes(name))) throw new Error(`Unexpected tool registry through the SDK: ${result.tools.join(', ')}`);
       if (!result.instructions) throw new Error('The SDK client received no initialization instructions.');
       if (result.config_error || result.configured !== false) throw new Error('get_config failed or reported access in an empty private home.');
       if (!result.unconfigured_read_denied) throw new Error('An unconfigured server allowed a file read; no interoperability is claimed.');
       console.log(JSON.stringify({ status: 'SDK_PROBE_PASSED', client: { package: '@modelcontextprotocol/sdk', version, install: 'probe/ (lockfile integrity hashes)' }, server: result.server, tool_count: result.tools.length,
-        fixture: 'bundled dist/remote.mjs over stdio with an empty temporary REMOTE_MCP_HOME', covered: 'initialize, instructions, tools/list, get_config, denied read_file, close',
+        fixture: 'bundled plugin/dist/remote.mjs over stdio with an empty temporary REMOTE_MCP_HOME', covered: 'initialize, instructions, tools/list, get_config, denied read_file, close',
         actual_claude_codex_host_test: 'NOT_RUN', remote_providers_contacted: 0 }, null, 2));
     } finally { await rm(base, { recursive: true, force: true }); }
   }

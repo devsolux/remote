@@ -166,16 +166,21 @@ execution runs with OS-user authority and is not sandboxed by file-tool roots.
 
 ## Distribution
 
-Both marketplace catalogs use the repository root. Claude Code loads
-`.claude-plugin/plugin.json` and `.mcp.json`; Codex uses portable `plugin.json`
-and `mcp.json`. Each host expands its plugin-root variable and starts the same
-`dist/remote.mjs`. Windows private storage and DPAPI also require built-in Windows
+The repository root is a marketplace: `.claude-plugin/marketplace.json` (Claude
+Code) and `.agents/plugins/marketplace.json` (Codex) both name the `plugin/`
+directory as the plugin. That directory holds only `.claude-plugin/plugin.json`
+and `.mcp.json` (Claude Code), the portable `plugin.json` and `mcp.json` (Codex
+and Antigravity), the bundled `dist/remote.mjs` with its license inventory, and
+copies of `LICENSE` and `NOTICE`. Hosts copy only the plugin directory, and the
+development `package.json` and lockfile stay outside it, so no host installs npm
+packages for the plugin. Each host expands its plugin-root variable and starts the
+same `plugin/dist/remote.mjs`, whose installation protection covers `plugin/`. Windows private storage and DPAPI also require built-in Windows
 PowerShell 5.1; macOS uses the built-in `security` tool; Linux credential storage
 uses the distribution's `secret-tool`. GitHub CLI is optional and never installed
 by Remote MCP.
 
 `package.json` is the version authority. The generator derives the six host
-metadata files from it and shares launch metadata for the one server. Offline
+metadata files and the plugin's license and notice copies from it and shares launch metadata for the one server. Offline
 validation checks the official portable schemas and the two catalogs' effective
 routes. The package has no authored skills, hooks, or agents. The build embeds
 the version. esbuild bundles the official MCP SDK, provider libraries, and
@@ -184,7 +189,8 @@ upstream JavaScript fallback code and embedded WASM remain in the single artifac
 No npm installation, external SSH binary, native compiler, runtime sidecar, or
 first-call download is required by the release bundle.
 
-The runtime and license inventory are generated in the ignored `dist/` directory.
+The runtime and license inventory are generated in `plugin/dist/` and committed, so
+hosts can install from the GitHub repository; CI fails when a fresh build differs.
 The release packer includes both in the archives and excludes private profiles,
 state, dependencies, and temporary artifacts. [Verification](verification.md)
 records the platforms and routes exercised by the local checks.

@@ -8,21 +8,21 @@ choose a global active project.
 ## Daily command-line workflow
 
 ```bash
-node dist/remote.mjs project list
-node dist/remote.mjs status website
-node dist/remote.mjs pull website
-node dist/remote.mjs pull website --apply
-node dist/remote.mjs push website
-node dist/remote.mjs push website --apply --message "Update website content"
+node plugin/dist/remote.mjs project list
+node plugin/dist/remote.mjs status website
+node plugin/dist/remote.mjs pull website
+node plugin/dist/remote.mjs pull website --apply
+node plugin/dist/remote.mjs push website
+node plugin/dist/remote.mjs push website --apply --message "Update website content"
 ```
 
 Use another project name for another connection/workspace:
 
 ```bash
-node dist/remote.mjs status assets
-node dist/remote.mjs push assets
-node dist/remote.mjs status staging
-node dist/remote.mjs pull staging
+node plugin/dist/remote.mjs status assets
+node plugin/dist/remote.mjs push assets
+node plugin/dist/remote.mjs status staging
+node plugin/dist/remote.mjs pull staging
 ```
 
 `status` compares without writing or saving a baseline. `push` and `pull` produce
@@ -35,7 +35,7 @@ Push/pull print every bounded result page as a sequence of JSON objects. With
 `--apply`, a final object has `event: "applied"`. Status is paginated:
 
 ```bash
-node dist/remote.mjs status website --offset 0 --limit 200
+node plugin/dist/remote.mjs status website --offset 0 --limit 200
 ```
 
 Use the returned `files.next_offset` for another page. A status invocation performs
@@ -90,8 +90,8 @@ a conflict because the application cannot infer which side is authoritative.
 Resolve the files yourself, or explicitly choose a source version:
 
 ```bash
-node dist/remote.mjs push website --overwrite-conflicts
-node dist/remote.mjs push website --overwrite-conflicts --apply
+node plugin/dist/remote.mjs push website --overwrite-conflicts
+node plugin/dist/remote.mjs push website --overwrite-conflicts --apply
 ```
 
 For pull, the remote is the source. The flag affects paths classified as conflicts;

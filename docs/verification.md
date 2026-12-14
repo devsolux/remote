@@ -1,6 +1,35 @@
 # Verification record
 
-## Unreleased: install from GitHub and first CI run (2026-12-14)
+## Unreleased: plugin moved into `plugin/` (2026-12-14)
+
+On macOS 27.2.1 ARM64 with Node 24.24.0, after the host manifests, the bundle and
+copies of `LICENSE` and `NOTICE` moved into `plugin/` and both marketplaces were
+pointed at `./plugin`:
+
+| Check | Observed result |
+| --- | --- |
+| `make check` | Exit 0: typecheck, **204 tests: 197 passed, 0 failed, 7 skipped** (the same Windows, Linux keyring and case-sensitivity skips), bundle and licenses match a fresh build, plugin and portable schemas pass, 8 host package files and the lockfile root match `package.json`, 22 tool schemas match |
+| New regression test | Packaging validation fails for `package.json`, `package-lock.json` or `bun.lock` in `plugin/`, an unexpected file in `plugin/` or `plugin/dist/`, a plugin manifest left at the marketplace root, an edited `plugin/NOTICE`, and a marketplace source other than `./plugin` |
+| `make dist` | `.build/remote-plugin-2.0.0.zip`, 23 files: root marketplaces, `plugin/`, notices, docs and the packaging self-check; the extracted copy passed packaging and portable-schema validation |
+| Rebuilt bundle | SHA-256 `bcd0cf54…`. It differs from the v2.0.0 release asset only in the embedded `package.json` metadata (`bin`, `files`, `start` now name `plugin/dist/remote.mjs`) |
+
+**Claude Code install from a clone of this change.** Claude Code 2.1.282, isolated
+`CLAUDE_CONFIG_DIR` and empty private `REMOTE_MCP_HOME` in a scratch directory,
+against a local clone carrying the uncommitted change:
+
+| Step | Observed result |
+| --- | --- |
+| `claude plugin validate --strict` | Passed for `.claude-plugin/marketplace.json` and `plugin/.claude-plugin/plugin.json` |
+| `claude plugin marketplace add` and `claude plugin install remote@devsolux-remote` | Marketplace added; plugin installed |
+| Plugin cache | `cache/devsolux-remote/remote/2.0.0/` holds 8 files, 2.2 MB: the two manifest pairs, `dist/remote.mjs`, its license inventory, `LICENSE` and `NOTICE`. **No `node_modules`, `package.json` or lockfile** anywhere in the isolated configuration |
+| Cached runtime | `dist/remote.mjs --version` prints `Remote MCP 2.0.0`; SHA-256 equals `plugin/dist/remote.mjs` |
+| `claude mcp list` | `plugin:remote:remote` started with `node <clone>/plugin/dist/remote.mjs`: **Connected**. For a directory marketplace, Claude Code ran the plugin from its source folder |
+
+The GitHub route (`claude plugin marketplace add devsolux/remote`) was not run
+against this layout, because the change was not pushed when this was recorded.
+Codex and Antigravity were not run (no `codex` or `agy` binary on this machine).
+
+## Install from GitHub and first CI run (2026-12-14)
 
 **Claude Code install from a clone of `main`.** Claude Code 2.1.282 on macOS 27.2.1
 ARM64, with an isolated `CLAUDE_CONFIG_DIR` and an empty private `REMOTE_MCP_HOME`

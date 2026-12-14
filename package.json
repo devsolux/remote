@@ -17,10 +17,10 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "remote-mcp": "dist/remote.mjs"
+    "remote-mcp": "plugin/dist/remote.mjs"
   },
   "files": [
-    "dist",
+    "plugin",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -30,7 +30,7 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "start": "node dist/remote.mjs",
+    "start": "node plugin/dist/remote.mjs",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
     "validate:plugins": "node scripts/validate-packaging.mjs && node scripts/validate-portable.mjs",
     "check": "npm run typecheck && npm test && npm run build:check && npm run validate:plugins && npm run packages:check && npm run schemas:check",
