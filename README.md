@@ -1,129 +1,203 @@
 # Remote MCP
 
-**Plugin `remote` · Marketplace `devsolux-remote`**
+[![CI](https://github.com/devsolux/remote/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/devsolux/remote/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/devsolux/remote)](https://github.com/devsolux/remote/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js 24+](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 
-Remote MCP gives local MCP clients controlled file and process tools, plus
-named projects that synchronize with **FTP/FTPS, SFTP, S3-compatible storage, and
-GitHub**. One bundled TypeScript runtime serves clients over MCP stdio. You can
-also inspect, preview, and apply synchronization from the command line.
+**Preview-first file synchronization for AI coding agents.** Remote MCP is a
+local [Model Context Protocol](https://modelcontextprotocol.io/) server and
+command-line tool that keeps named local projects in sync with **FTP/FTPS, SFTP,
+S3-compatible storage and GitHub**, and gives MCP clients controlled local file
+and process tools.
 
-Connections, project definitions, credentials, and sync state belong to the OS
-user under **`~/.devsolux/remote`**. Saved secrets are encrypted with a key held by
-the **OS credential store** (macOS Keychain, Linux Secret Service, Windows DPAPI),
-and remotes can instead reuse your **SSH agent**, **AWS CLI profiles**, or
-**GitHub CLI login**. Every remote operation names a project; there is no shared
-“active project” to switch accidentally.
+Every change is previewed before it is applied, credentials never reach the
+model, and each project carries its own explicit permissions. One bundled
+runtime, `dist/remote.mjs`, serves Claude Code, Codex, Antigravity and any other
+stdio MCP client.
+
+- **Plugin** `remote` · **Marketplace** `devsolux-remote` · **Repository** [github.com/devsolux/remote](https://github.com/devsolux/remote)
+
+## Contents
+
+- [Highlights](#highlights)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Daily use](#daily-use)
+- [Providers and authentication](#providers-and-authentication)
+- [MCP tools](#mcp-tools)
+- [Security model](#security-model)
+- [Upgrading from 1.0.0](#upgrading-from-100)
+- [Development](#development)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Highlights
+
+- **Preview first.** `push` and `pull` show a plan before anything changes.
+  Applying rechecks every file, and conflicts block the whole plan. Remote MCP
+  never deletes files on its own.
+- **Four providers.** FTP/FTPS, SFTP (on [node-ssh](https://node-ssh.com/)),
+  S3-compatible storage, and GitHub, either as one non-force commit to a branch
+  or as release assets.
+- **No plaintext secrets.** Saved credentials are encrypted with a key held by the
+  macOS Keychain, the Linux Secret Service or Windows DPAPI. There is no plaintext
+  fallback, and no MCP tool can read or change credentials.
+- **Reuses the logins you already have.** GitHub CLI, SSH agents (including
+  Pageant), OpenSSH key files and AWS CLI profiles all work without copying
+  secrets into Remote MCP.
+- **Project-scoped permissions.** Every operation names a project. Local writes,
+  pulls, pushes and process execution are separate opt-ins, enforced by the server
+  even when a client ignores tool hints.
+- **One portable runtime.** A single bundled JavaScript file that needs no
+  dependencies, native modules or runtime downloads.
+
+## Requirements
+
+| Requirement | Needed for |
+| --- | --- |
+| [Node.js](https://nodejs.org/) 24 or newer | Always |
+| An OS credential store: macOS Keychain (built in), Linux/BSD Secret Service with `secret-tool` (Debian/Ubuntu `libsecret-tools`, Fedora/Arch `libsecret`) and an unlocked keyring, or Windows DPAPI (built in) | Saved credentials only |
+| [GitHub CLI](https://cli.github.com/) 2.40.0 or newer | Optional: GitHub remotes without a saved token |
+| An SSH agent (OpenSSH, or Pageant on Windows) | Optional: SFTP agent authentication |
+| An AWS CLI profile | Optional: S3 remotes on AWS endpoints |
+
+Local file tools work without any of the optional components, without a network
+connection and without a credential store.
 
 ## Installation
 
-Build the distributable from a source checkout with `make setup` once and
-`make dist`. The target writes the plugin ZIP and SHA-256 checksum in `.build/`.
-If you already have the ZIP, extract it and open its top-level package directory.
-That directory contains the marketplace files and the bundled `dist/remote.mjs`.
-The clients below need **Node.js 24 or newer** on the machine that runs the server.
-See the [host contract record](docs/verification.md#host-contracts-2026-12-14) for
-the checks performed on each route.
+The repository root is the plugin. Host marketplaces install it straight from
+GitHub, including the prebuilt runtime in `dist/`; no build step is needed.
+
+| Host | Install source | Checked in this repository |
+| --- | --- | --- |
+| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add, install and MCP connection from a git clone of `main` |
+| Codex CLI | `devsolux/remote` | 0.177.4: manifests, loader and command forms; GitHub sources follow OpenAI's documentation |
+| Codex in the ChatGPT desktop app | `devsolux/remote` | Manifests and catalog; desktop route not run |
+| Antigravity CLI 1.5.9+ | `https://github.com/devsolux/remote` | Portable manifest schema; CLI not run |
+| Any stdio MCP client | `node /absolute/path/to/dist/remote.mjs` | Standalone bundle relocation |
+
+The [verification record](docs/verification.md) lists exactly what was run for
+each host.
 
 ### Claude Code
 
-The host contract was checked on Claude Code **2.1.282** on macOS ARM64. The
-native manifest and `.mcp.json` expose one local stdio server at user scope.
-
 ```bash
-claude plugin marketplace add "$PWD"
+claude plugin marketplace add devsolux/remote
 claude plugin install remote@devsolux-remote
-claude plugin list
 ```
 
-Start a new session or run `/reload-plugins`. In `/mcp`, look for the plugin's
-`remote` server. To update, replace the extracted package or rebuild the
-checkout at the registered path, then reload. Remove the plugin with
-`claude plugin uninstall remote@devsolux-remote`.
+Start a new session (or run `/reload-plugins`) and look for the plugin's `remote`
+server in `/mcp`.
+
+Claude Code installs the npm packages pinned in a plugin's `package.json` and
+lockfile into its plugin cache, with install scripts disabled. The repository
+root also holds the development toolchain, so a GitHub install downloads about
+95 MB of pinned build tools that the bundled server never loads. The
+[release ZIP](#pinned-install-from-a-release) has no lockfile and skips this step.
+
+To update, refresh the marketplace and the plugin, then restart:
+
+```bash
+claude plugin marketplace update devsolux-remote
+claude plugin update remote@devsolux-remote
+```
+
+Remove it with `claude plugin uninstall remote@devsolux-remote`.
 
 ### Codex CLI
 
-The host contract was checked on Codex CLI **0.177.4** on macOS ARM64. The
-marketplace entry is manually installed and resolves to the portable Agent
-Plugins 1.0.0 manifest and its bundled local stdio server.
-
 ```bash
-codex plugin marketplace add "$PWD"
+codex plugin marketplace add devsolux/remote
 codex plugin add remote@devsolux-remote
-codex plugin list
 ```
 
-Start a new CLI session and check `/mcp` for the plugin's `remote` server. To
-update, replace the extracted package or rebuild the checkout at the registered
-path and rerun `codex plugin add remote@devsolux-remote`. Remove the plugin with
+Start a new session and check `/mcp` for the `remote` server. To update, run
+`codex plugin marketplace upgrade devsolux-remote` and then
+`codex plugin add remote@devsolux-remote` again. Remove it with
 `codex plugin remove remote@devsolux-remote`.
+
+### Codex in the ChatGPT desktop app
+
+Register the marketplace with `codex plugin marketplace add devsolux/remote` and
+restart the app. In the Plugins Directory, select **Remote MCP by Devsolux** and
+install `remote`. The server runs locally, so use a local Codex session.
 
 ### Antigravity CLI
 
-Antigravity CLI **1.5.9 or newer** documents local installation of Agent Plugins
-1.0.0 and discovers the bundled stdio server from `mcp.json`. Run these commands
-from the extracted package directory.
-
 ```bash
-agy plugin validate "$PWD"
-agy plugin install "$PWD"
+agy plugin install https://github.com/devsolux/remote
 agy plugin list --json
 ```
 
-Check the `remote` plugin entry for its MCP server. The validator can warn about
-the Claude-specific `.mcp.json`, which Antigravity ignores. Remove the plugin
-with `agy plugin uninstall remote`. The route was checked against the published
-contract. [Build plugins](https://antigravity.google/docs/build-plugins/#warnings-in-multi-tool-repositories) ·
-[CLI plugin commands](https://antigravity.google/docs/plugins/?tab=cli).
+Antigravity loads the portable `plugin.json` and `mcp.json`. It ignores the
+Claude-specific `.mcp.json` and the contributor `AGENTS.md`, which
+`agy plugin validate` may report as warnings. Remove the plugin with
+`agy plugin uninstall remote`.
 
-### DeepSeek Harness Desktop
+### Other MCP clients
 
-The **0.3.0-rc.2 prerelease** documents a Settings-managed stdio route. In
-Desktop's MCP settings, add a server named `remote` with transport `stdio`, the
-absolute path to your Node.js executable as the command, and one argument
-containing the absolute path to the extracted `dist/remote.mjs`. Keep the
-extracted folder at that path. Use the same settings to check the connection,
-change the path for an update, or remove the server. This route uses a manually
-configured MCP connection. Native Desktop bundle installation remains unverified.
-[Desktop release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) ·
-[MCP manager](https://github.com/deepseek-ai/deepseek-harness/blob/3c8592f5417a5cb74e52832ac656260f3a3b58ee/packages/mcp/mcp-manager/README.md).
+Any client that can start a local stdio server can run the bundle with Node.js.
+Clone the repository (or extract a release ZIP, below) and configure:
 
-### Other hosts
+- **Command:** the absolute path to your `node` executable
+- **Argument:** the absolute path to `dist/remote.mjs`
 
-For **Codex in the ChatGPT desktop app**, register the extracted directory with
-`codex plugin marketplace add "$PWD"` and restart the app. In the Plugins
-Directory, select **Remote MCP by Devsolux** and install `remote`. Use a local
-Codex session for the stdio server. The desktop route was checked against the
-published contract. [OpenAI local marketplace setup](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list) ·
-[OpenAI local stdio packaging](https://developers.openai.com/plugins/deploy/desktop-only).
+For example, in DeepSeek Harness Desktop, add a server named `remote` with
+transport `stdio` in the MCP settings.
 
-Other local stdio MCP clients can start the same bundle with Node.js. The
-standalone CLI is also available from the extracted package.
+### Pinned install from a release
 
-## Set up a project
+GitHub installs follow `main`, and Claude Code updates the plugin when its version
+changes. For a fixed, checksum-verified version, use a
+[release](https://github.com/devsolux/remote/releases) ZIP:
 
-Run the following from an extracted release or a built source checkout. The examples use
-`node dist/remote.mjs`, so they do not depend on a published npm package or a
-particular host's plugin-cache location. Setup and host runtime must use the same
-OS account and Remote MCP home.
+```bash
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.0.0/remote-plugin-2.0.0.zip
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.0.0/remote-plugin-2.0.0.zip.sha256
+shasum -a 256 -c remote-plugin-2.0.0.zip.sha256
+unzip remote-plugin-2.0.0.zip
+claude plugin marketplace add ./remote-plugin-2.0.0
+```
 
-### 1. Create private configuration
+Keep the extracted folder in place. Codex registers it the same way
+(`codex plugin marketplace add ./remote-plugin-2.0.0`), and Antigravity installs
+it with `agy plugin install ./remote-plugin-2.0.0`.
+
+## Quick start
+
+The host plugin and the command-line tool share the same private home,
+`~/.devsolux/remote` (`%USERPROFILE%\.devsolux\remote` on Windows). Configure
+Remote MCP with the CLI as the same OS user that runs the host, using the same
+version as the installed plugin.
+
+### 1. Get the command-line tool
+
+```bash
+git clone https://github.com/devsolux/remote.git
+cd remote
+node dist/remote.mjs --version
+```
+
+The examples below run from this directory. An extracted release ZIP works the
+same way.
+
+### 2. Create the configuration
 
 ```bash
 node dist/remote.mjs init --allow-write
 ```
 
-This creates `~/.devsolux/remote/config.json`. On Windows the location is
-`%USERPROFILE%\.devsolux\remote\config.json`. `--allow-write` explicitly enables
-local file edits and pulls for the new configuration. Execution stays disabled.
-Use `init` without this flag for an initially read-only setup.
+This creates `config.json` in the private home. `--allow-write` enables local file
+edits and pulls; process execution stays disabled. Use `init` without the flag
+for a read-only start. `init` never overwrites or elevates an existing policy;
+change `allowWrite` deliberately in the file if needed.
 
-`init` never overwrites an existing policy. Running `init --allow-write` against
-an existing configuration does **not** elevate it; edit `allowWrite` deliberately
-in the operator-owned file if needed.
+### 3. Add a remote
 
-### 2. Add a connection and its authentication
-
-For example, save this nonsecret GitHub definition as `github-remote.json`:
+Save a nonsecret definition, for example `github-remote.json`:
 
 ```json
 {
@@ -134,18 +208,16 @@ For example, save this nonsecret GitHub definition as `github-remote.json`:
 }
 ```
 
-The repository and branch must already exist. Each sync becomes one non-force
-commit on that branch. To publish files as **release assets** instead, use
-`"deploy": "release"` with a `"tag"`; see
-[GitHub deployers](docs/configuration.md#github-branch-and-release-deployers).
-Add the definition:
-
 ```bash
 node dist/remote.mjs remote add website-origin < github-remote.json
 ```
 
-With [GitHub CLI](https://cli.github.com/) installed, Remote MCP uses it and its
-existing login; nothing else is stored:
+The repository and branch must already exist, and each sync becomes one non-force
+commit. To publish release assets instead, use `"deploy": "release"` with a
+`"tag"`; see [GitHub deployers](docs/configuration.md#github-branch-and-release-deployers).
+
+With GitHub CLI installed, Remote MCP uses it and its existing login, and nothing
+else is stored:
 
 ```bash
 gh auth login --hostname github.com
@@ -153,8 +225,8 @@ node dist/remote.mjs doctor
 ```
 
 Without GitHub CLI, add `"credential": "github-main"` to the definition and save a
-token. Supply credential objects through stdin from a password manager or an
-operator-only temporary file. The JSON shape is:
+token through stdin, from a password manager or an operator-only temporary file
+shaped like this:
 
 ```json
 {
@@ -168,36 +240,29 @@ node dist/remote.mjs credential set github-main < /private/path/github-credentia
 node dist/remote.mjs credential list
 ```
 
-Credential commands return names, types and storage state, never secret values.
-Actual secrets must not appear in command arguments, project configuration, chat
-prompts, or version control. Saved credentials are encrypted in
-`credentials.vault.json`; the key lives in the OS credential store, and nothing is
-stored in plaintext. If the store is unavailable or locked (for example on a
-headless Linux server), commands that need it fail with guidance instead of
-falling back. Remove any temporary import file after use.
-See [configuration](docs/configuration.md) for Windows stdin examples, SFTP with an
-SSH agent or a `privateKeyPath` key file, AWS profiles, GitHub Enterprise, GitHub
-release deployment, and complete definitions for all four providers.
+Credential commands print names, types and storage state, never secret values.
+Keep secrets out of command arguments, configuration files, chat prompts and
+version control, and delete any temporary import file afterwards. If the
+credential store is locked or unavailable (for example on a headless Linux
+server), commands that need it stop with guidance instead of falling back.
 
-### 3. Name the local project
-
-Create the local directory first, then register it:
+### 4. Register the project
 
 ```bash
 node dist/remote.mjs project add website --local /absolute/path/to/website --remote website-origin --allow-push
 node dist/remote.mjs --check-config
 ```
 
-The project directory automatically becomes an approved local root. No duplicate
-`roots` entry is needed. `--allow-push` explicitly grants remote writes for this
-project. Pull also requires global `allowWrite` and project `allowPull`.
+The project directory becomes an approved local root automatically.
+`--allow-push` grants remote writes for this project only. Pulls additionally
+require the global `allowWrite` and the project's `allowPull`.
 
-Restart the host's MCP connection after changing configuration. Ask it to call
-`get_config` and `project_list` to inspect the effective permissions. Credentials
-are decrypted for each new remote connection; already-running requests may retain
-the credential they started with. `node dist/remote.mjs doctor` reports the
-credential store, GitHub CLI login, SSH agent and per-remote prerequisites without
-printing secrets.
+### 5. Connect your MCP client
+
+Restart the host's MCP connection after changing configuration, then ask it to
+call `get_config` and `project_list` to confirm the effective permissions.
+`node dist/remote.mjs doctor` checks the credential store, GitHub CLI login, SSH
+agent and each remote's prerequisites without printing secrets.
 
 ## Daily use
 
@@ -210,36 +275,48 @@ node dist/remote.mjs push website
 node dist/remote.mjs push website --apply --message "Update website content"
 ```
 
-`push` and `pull` **preview by default**. `--apply` prints a fresh preview in that
-invocation, rechecks source/target/ignore rules/baseline, and then transfers without
-an interactive confirmation prompt. A preview from an earlier CLI invocation is
-not a durable authorization token. In MCP, use `sync_plan`, inspect all pages with
-`sync_plan_details`, and then pass that session's plan ID to `sync_apply`.
+`push` and `pull` **preview by default**. `--apply` computes a fresh preview in the
+same invocation, rechecks source, target, ignore rules and baseline, and then
+transfers without an interactive prompt. In MCP, call `sync_plan`, review every
+page with `sync_plan_details`, then pass that session's plan ID to `sync_apply`.
+Plans are single-use, expire, and are refused if the remote's identity changed
+since the preview.
 
-Conflicts block the whole plan. To choose the source version deliberately, first
-preview with `--overwrite-conflicts`, inspect the proposed overwrites, then use
-the same flag with `--apply`. There are **no automatic deletions**. An interrupted
-batch can leave completed transfers; inspect status again before retrying.
+Conflicts block the whole plan. To choose the source version deliberately,
+preview with `--overwrite-conflicts`, review the proposed overwrites, then apply
+with the same flag. There are **no automatic deletions**. An interrupted batch can
+leave completed transfers, so check `status` before retrying.
 
-A second project has its own local directory, named connection, permissions, and
-baseline:
+Each project has its own directory, remote, permissions and baseline:
 
 ```bash
 node dist/remote.mjs remote add assets-origin < s3-remote.json
 node dist/remote.mjs project add assets --local /absolute/path/to/assets --remote assets-origin --allow-push
-node dist/remote.mjs status assets
 node dist/remote.mjs push assets
 ```
 
-See [sync behavior](docs/sync.md) for first-sync conflicts, deletion handling,
-ignore rules, binary files, state files, and provider-specific guarantees. Status
-and planning read bounded remote file content to compare hashes; they are not
-metadata-only or free of network cost.
+Status and planning read bounded remote file contents to compare hashes, so they
+cost network traffic. See [synchronization](docs/sync.md) for first-sync
+conflicts, ignore rules, binary files and provider guarantees.
 
-## What is available
+## Providers and authentication
 
-All **22 MCP tools** are discoverable. Services enforce permissions even when a
-host or model ignores tool annotations.
+| Provider | Authentication | Write behavior |
+| --- | --- | --- |
+| **FTP/FTPS** | Saved username and password | Verified TLS by default (explicit or implicit FTPS). Plain FTP requires `"secure": false` and `"allowInsecure": true`, and exposes credentials on the network. |
+| **SFTP** | Saved password or private key, an SSH agent (`SSH_AUTH_SOCK`, `agentSocket`, the Windows OpenSSH pipe or Pageant), or a `privateKeyPath` key file checked like OpenSSH | The server's SHA-256 host key must be pinned; unknown keys are never accepted. Each connection offers exactly one method. |
+| **S3-compatible** | Saved access key (optional session token and expiration), or an AWS CLI profile (`awsProfile`, AWS endpoints only) | Explicit endpoint and region, HTTPS unless `allowInsecure` is set, and conditional writes without an unconditional fallback |
+| **GitHub** | GitHub CLI login (preferred whenever `gh` is installed) or a saved token; GitHub Enterprise Server and GHE.com are supported | `branch`: one non-force commit to an existing branch. `release`: create-only asset uploads, staged replacement and digest-verified downloads. |
+
+When GitHub CLI is installed but broken, outdated, signed out or in an unsafe
+location, Remote MCP reports an error instead of silently switching to the HTTP
+API. See [configuration](docs/configuration.md) for complete definitions,
+credential shapes, Windows stdin examples and `privateKeyPath` forms.
+
+## MCP tools
+
+All **22 tools** are always discoverable; the server enforces permissions even when
+a client ignores tool annotations.
 
 | Capability | Tools |
 | --- | --- |
@@ -250,96 +327,78 @@ host or model ignores tool annotations.
 | Local writes | `write_file`, `edit_block`, `create_directory`, `move_file` |
 | Owned processes | `start_process`, `read_process_output`, `interact_with_process`, `terminate_process`, `list_sessions` |
 
-Local paths are absolute or relative to the first approved root. Remote paths
-are portable POSIX paths relative to the selected project's configured remote
-root or prefix. File previews require UTF-8 text; synchronization preserves binary
-bytes. Read hashes identify the complete exact file contents. Replacing local
-text requires `expected_hash`; exact edits additionally verify the occurrence
-count. See [tool contracts](docs/tools.md).
+Local paths are absolute or relative to the first approved root; remote paths are
+POSIX paths relative to the project's remote root or prefix. Replacing a local
+file requires the hash of the version you read. See [tool contracts](docs/tools.md).
 
-## Permissions and storage
+## Security model
 
-The default file is `~/.devsolux/remote/config.json` on every supported OS family.
-`REMOTE_MCP_HOME` can select another absolute private directory. An explicit
-`--config /absolute/private/policy.json` puts credentials and state beside that
-file; if both a custom home and explicit config are supplied, their directories
-must agree. Global CLI options precede commands.
+- **Nothing is allowed by default.** Without configuration there are no approved
+  roots and no remote access. The working directory is never an implicit root,
+  and malformed configuration stops the server.
+- **Credentials stay out of reach.** No MCP tool changes policy, reads or writes
+  credentials, or registers projects. File tools cannot touch the private home,
+  the installed runtime or common credential locations (`~/.ssh`, `~/.aws`,
+  GitHub CLI's configuration, keychains), even inside an approved root.
+- **Private storage is checked.** POSIX uses `0700`/`0600`; Windows uses a protected
+  ACL for the current user and SYSTEM. Insecure ownership, links and hard links
+  are refused.
+- **Process execution is a separate opt-in.** With `allowExec`, programs run with
+  your OS account's authority and are **not** confined to approved roots; like any
+  program you run, they can use your credential store, SSH agent and GitHub CLI
+  login.
+- **Transport security is not relaxed silently.** TLS certificates are always
+  verified and SSH host keys must be pinned. Unencrypted FTP or HTTP needs an
+  explicit `allowInsecure` in the remote's definition.
 
-```bash
-node dist/remote.mjs --config /absolute/private/policy.json --check-config
-node dist/remote.mjs --config /absolute/private/policy.json status website
-```
+`REMOTE_MCP_HOME` or `--config /absolute/private/policy.json` selects another
+private home. Read the [security boundary](SECURITY.md) for the complete model and
+its limits, and report vulnerabilities privately as described there.
 
-- Missing configuration grants no roots or remote access. Cwd is never an implicit
-  approved root; malformed configuration prevents startup.
-- Configured project directories are existing canonical directories. Their roots
-  cannot overlap the private Remote MCP home.
-- File tools cannot read private configuration, credentials, or baseline state,
-  or mutate that directory or the installed runtime. Common credential locations
-  (`~/.ssh`, `~/.aws`, GitHub CLI's configuration, keychains) are denied too. No MCP
-  tool changes policy, creates or reads credentials, or registers projects.
-- Private directories/files use `0700`/`0600` on POSIX. Windows uses a protected
-  ACL for the current user and SYSTEM through built-in Windows PowerShell;
-  insecure ownership/permissions, symlinks, and hardlinked private files fail.
-- `allowExec` is a separate explicit opt-in. Programs run with OS-user authority,
-  inherit the environment, and are **not confined by file-tool roots**. Like any
-  program you run, they can use the OS credential store, SSH agent and GitHub CLI
-  login, or change configuration, when OS permissions allow it.
+## Upgrading from 1.0.0
 
-See [configuration reference](docs/configuration.md) and the
-[security boundary](SECURITY.md) for the complete policy and practical limits.
+Version 2.0.0 no longer reads the plaintext `credentials.json` used by 1.0.0.
+Add each credential again with `node dist/remote.mjs credential set NAME`
+(through stdin), delete the old `credentials.json` from the Remote MCP home, and
+rotate those secrets: deleting a file does not erase copies on SSDs, in snapshots
+or in backups. Remote definitions refer to credentials by name, so they work
+again once each credential is re-added, and sync baselines carry over. See the
+[changelog](CHANGELOG.md) for all changes.
 
-## Architecture and distribution
-
-One package contains a strict immutable policy layer, private profile store,
-local file/process services, a sync planner, and a small adapter per provider.
-Claude/Codex manifests launch the same bundle. The host's model chooses tools;
-Remote MCP does not run another agent or reasoning model.
-
-The server is local stdio and makes outbound requests to operator-configured
-providers. It does not provide a hosted HTTP MCP endpoint, vendor relay, remote
-computer agent, or web-chat execution service. Desktop/plugin support remains
-host-dependent; see [architecture](docs/architecture.md).
-
-## Develop and verify
+## Development
 
 ```bash
-make setup
-make dist
-make check
+make setup          # install the pinned toolchain (network)
+make check          # types, all tests, bundle reproducibility, manifests, schemas
+make build          # rebuild dist/ and regenerate manifests, schemas and SOURCE-MANIFEST.json
+make dist           # client plugin ZIP and SHA-256 checksum in .build/
+make publish-check  # gate before every push
 ```
 
-`make help` lists the same steps as Makefile targets (`make setup`, `make check`,
-`make release`, `make doctor`, and others); see [releasing](docs/releasing.md#maintenance-targets).
+`make help` lists every target. The tests cover strict TypeScript, the file,
+process, MCP and sync services, real loopback FTP/FTPS and SFTP transfers, S3
+endpoint isolation, both GitHub transports, standalone bundle relocation, and
+offline validation against the pinned Agent Plugins schemas.
 
-The check runs strict TypeScript, file/process/MCP and sync tests, deterministic
-provider tests, real loopback FTP/FTPS and SFTP transfers, S3 SDK endpoint isolation,
-standalone bundle relocation, offline validation against the pinned Agent Plugins
-schemas, and reproducible bundle comparison.
-The release uses one bundled JavaScript artifact with pinned
-SDK/provider libraries and generated third-party notices. SFTP uses
-[node-ssh](https://node-ssh.com/) over the pure-JavaScript `ssh2` protocol stack;
-optional SSH native accelerators are omitted.
-
-`dist/` is generated locally and ignored by Git. The plugin ZIP carries the
-runtime and third-party notices so clients can install from the extracted package.
-`make dist` packages the client payload from an allowlist that excludes credentials,
-state, caches, and dependencies. `make release` also creates a
-complete source ZIP. [Verification](docs/verification.md) records the platforms
-and checks actually exercised, including the limits of host validation.
-See [release steps](docs/releasing.md) for publication and deployment checks.
+`package.json` is the only version authority. `dist/` is committed so hosts can
+install from GitHub; rebuild it with `make build` and commit it with the source
+change that produced it. CI runs the full check on Ubuntu, macOS and Windows and
+fails when a fresh build differs from the committed files. Coding agents follow
+[AGENTS.md](AGENTS.md); maintainers follow the [release procedure](docs/releasing.md).
 
 ## Documentation
 
-- [Configuration, credential examples, and setup](docs/configuration.md)
+- [Configuration and credentials](docs/configuration.md)
 - [Synchronization and daily workflows](docs/sync.md)
 - [Architecture](docs/architecture.md)
 - [Tool contracts](docs/tools.md)
 - [Security boundary](SECURITY.md)
-- [Verification](docs/verification.md)
+- [Verification record](docs/verification.md)
 - [Release procedure](docs/releasing.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The release ZIP includes the
-bundled dependency licenses in `dist/THIRD_PARTY_LICENSES.txt`.
+[MIT](LICENSE). Bundled third-party licenses are listed in
+[`dist/THIRD_PARTY_LICENSES.txt`](dist/THIRD_PARTY_LICENSES.txt); see also
+[NOTICE](NOTICE).

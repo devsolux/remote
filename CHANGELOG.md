@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- The repository installs directly from GitHub: the bundled runtime and its
+  license file in `dist/` are now committed, so `claude plugin marketplace add
+  devsolux/remote`, `codex plugin marketplace add devsolux/remote` and
+  `agy plugin install https://github.com/devsolux/remote` get a working plugin.
+  CI fails when a fresh build differs from the committed files, and `make clean`
+  keeps `dist/`.
+- The README is rewritten around GitHub installation, with the verification status
+  of each host.
+- Fixed two test failures seen only on CI runners: gh discovery assumed no `gh` in
+  `/usr/bin` (GitHub's Ubuntu image ships one), and the SSH agent fixture could
+  wait without a deadline (it now fails fast and logs each step).
+
 ## 2.0.0 — 2026-12-14
 
 Security and reliability upgrade, SFTP on node-ssh, and a GitHub release deployer.
