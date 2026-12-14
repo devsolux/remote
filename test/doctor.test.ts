@@ -42,7 +42,9 @@ test('doctor reports states, never secrets, and points at the next operator acti
     return { code: 1, stdout: Buffer.from(`token ${secrets[0]}`), stderr: 'You are not logged into any GitHub hosts.' };
   };
   const locations = resolveProfilePaths({}, { dataDirectory });
-  const report = await runDoctor(locations, { store: new CredentialStore(dataDirectory, { protector }), env: {}, cli: { configuredPath: gh, run } });
+  // On Windows gh is trusted only under install locations named by the environment; base is in the user's temp directory.
+  const env = process.platform === 'win32' ? { LOCALAPPDATA: process.env.LOCALAPPDATA, USERPROFILE: process.env.USERPROFILE } : {};
+  const report = await runDoctor(locations, { store: new CredentialStore(dataDirectory, { protector }), env, cli: { configuredPath: gh, run } });
   const text = JSON.stringify(report);
   for (const secret of secrets) assert(!text.includes(secret), 'doctor output contains no secret values');
   assert.equal(report.ok, false);
@@ -57,10 +59,15 @@ test('doctor reports states, never secrets, and points at the next operator acti
   assert.equal(remotes.api!.transport, 'api');
   assert.equal(remotes.files!.credential_state, 'present');
   assert.equal(remotes.gone!.credential_state, 'missing');
-  assert.equal(remotes.shell!.agent, 'not_configured');
   const problems = report.problems as string[];
   assert(problems.some(problem => /never-saved is missing/.test(problem)));
-  assert(problems.some(problem => /SSH agent/.test(problem)));
+  if (process.platform === 'win32') {
+    // Windows agents are reached through the OpenSSH named pipe (or Pageant), not SSH_AUTH_SOCK.
+    assert.equal(remotes.shell!.agent, 'named_pipe');
+  } else {
+    assert.equal(remotes.shell!.agent, 'not_configured');
+    assert(problems.some(problem => /SSH agent/.test(problem)));
+  }
 
   for (const chunk of output) for (const secret of secrets) assert(!chunk.includes(secret));
 });

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Windows fixes
+
+These were diagnosed from the first Windows CI log and have not yet run on Windows.
+
+- Private storage accepted only files owned by the current user. Windows makes
+  BUILTIN\Administrators the owner of files an elevated administrator creates, so
+  a config file saved by an editor in an elevated session was refused. That owner
+  is now accepted, as OpenSSH for Windows does. Access is still limited to this
+  user and SYSTEM.
+- A Windows ACL check that PowerShell did not finish in time was reported as a
+  permission problem. The limit is now 30 seconds, like the other OS helpers, and
+  a timeout says so.
+- A second operation now waits up to 30 seconds on Windows (5 elsewhere) for a busy
+  private lock. Each private file step there runs PowerShell, so a normal locked
+  section can exceed 5 seconds.
+- The DPAPI helper hung until its time limit on the Windows runner. It now reads its
+  request before loading anything and runs with the same minimal environment as the
+  ACL helper, which works on that runner.
+- Tests: the MCP protocol test stops its server before removing its folder (a
+  failed removal had skipped the server shutdown and kept the test run alive for 28
+  minutes). The startup test now writes its config in a private folder. The GitHub
+  CLI and doctor tests pass the Windows install locations that trust a fake `gh`,
+  and the doctor test expects the OpenSSH named pipe on Windows.
+
+### Other changes
+
 - Verification is local-first and GitHub Actions bills nothing: the CI workflow is
   removed. `make ci` is the full offline gate (`make publish-check` is now an
   alias), `make security` runs gitleaks over the git history and trivy on both

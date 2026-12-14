@@ -52,7 +52,11 @@ PowerShell 5.1 uses native ACL APIs: private directories must have protected ACL
 owned by the current user and allow FullControl only to that user and SYSTEM.
 New files receive explicit private ACLs. A file may inherit only those same two
 identities from its separately verified private parent, allowing ordinary atomic
-editor saves. `chmod` is not treated as Windows confidentiality protection.
+editor saves. Such a file may be owned by BUILTIN\Administrators, which Windows
+makes the owner of files an elevated administrator creates; as in OpenSSH for
+Windows, that owner is trusted, since administrators can take ownership of any
+file. Access is still limited to this user and SYSTEM. `chmod` is not treated as
+Windows confidentiality protection.
 
 Existing unsafe permissions are rejected, not silently broadened or repaired.
 Private paths reject symlink/junction ancestry, Windows reparse points, and

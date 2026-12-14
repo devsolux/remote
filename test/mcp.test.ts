@@ -15,6 +15,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = path.join(root, 'plugin', 'dist', 'remote.mjs');
 // Real startup protects the installation tree; approved workspaces must be outside it.
 const fixtureRoot = path.dirname(root);
+// Windows refuses to remove a directory a process still uses (its working directory or an open file) and
+// releases handles shortly after the process exits, so cleanup retries briefly.
+const removeTree = (directory: string) => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 function resultData(result: unknown): Record<string, unknown> {
   const output = result as CallToolResult;
@@ -26,7 +29,10 @@ function resultData(result: unknown): Record<string, unknown> {
 
 test('real stdio handshake, strict inputs, file workflow and authority gates', { timeout: 30_000 }, async t => {
   const base = await mkdtemp(path.join(fixtureRoot, 'remote-mcp-protocol-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  // One cleanup hook, in order: node:test runs after-hooks in registration order and skips the rest when one
+  // throws, so the server (whose working directory is base) must be stopped before base is removed.
+  let client: Client | undefined;
+  t.after(async () => { try { await client?.close(); } finally { await removeTree(base); } });
   const workspace = path.join(base, 'approved');
   await mkdir(workspace);
   await writeFile(path.join(workspace, 'hello.txt'), 'one\ntwo\n');
@@ -34,12 +40,11 @@ test('real stdio handshake, strict inputs, file workflow and authority gates', {
   const config = path.join(base, 'private', 'config.json');
   await writePrivateJson(config, { roots: [workspace], allowWrite: true, allowExec: false });
 
-  const client = new Client({ name: 'remote-mcp-tests', version: metadata.version });
+  client = new Client({ name: 'remote-mcp-tests', version: metadata.version });
   const transport = new StdioClientTransport({ command: process.execPath, args: [bundle, '--config', config], cwd: base, stderr: 'pipe' });
   let stderr = '';
   transport.stderr?.on('data', chunk => { stderr += String(chunk); });
   await client.connect(transport);
-  t.after(() => client.close());
   assert.equal(client.getServerVersion()?.name, 'remote');
   assert.equal(client.getServerVersion()?.version, metadata.version);
   const listed = await client.listTools();
@@ -87,8 +92,9 @@ test('real stdio handshake, strict inputs, file workflow and authority gates', {
 
 test('startup failure keeps stdout free of non-protocol error frames', { timeout: 10_000 }, async t => {
   const base = await mkdtemp(path.join(fixtureRoot, 'remote-mcp-invalid-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
-  const config = path.join(base, 'invalid.json');
+  t.after(() => removeTree(base));
+  // A new private directory: a temporary directory is private on POSIX (0700) but inherits open ACLs on Windows.
+  const config = path.join(base, 'private', 'invalid.json');
   await writePrivateJson(config, {});
   await writeFile(config, '{broken');
   const child = spawn(process.execPath, [bundle, '--config', config], { stdio: ['pipe', 'pipe', 'pipe'] });

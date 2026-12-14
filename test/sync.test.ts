@@ -446,7 +446,7 @@ test('two projects that share one destination never apply concurrently', async t
   // The second apply sees the first one's write and refuses its now-stale preview instead of racing it.
   assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected']);
   const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
-  assert(rejected.reason instanceof RemoteError && rejected.reason.code === 'CONFLICT' && /changed after the preview/.test(rejected.reason.message));
+  assert(rejected.reason instanceof RemoteError && rejected.reason.code === 'CONFLICT' && /changed after the preview/.test(rejected.reason.message), String(rejected.reason));
   assert.equal(f.remote.commits, 1);
 });
 

@@ -194,6 +194,8 @@ test('Windows DPAPI helper sends data only through stdin to a fixed PowerShell s
     assert.equal(call.executable, path.win32.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
     assert(!call.args.join(' ').includes(key.toString('base64')));
     assert.equal(call.options.env.GH_TOKEN, undefined);
+    // The same minimal environment as the ACL helper: DPAPI follows the process token, not profile variables.
+    assert.deepEqual({ ...call.options.env }, { SystemRoot: 'C:\\Windows', WINDIR: 'C:\\Windows', PSModulePath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules' });
   }
   await assert.rejects(protector.create(local, key), (error: unknown) => error instanceof RemoteError && error.code === 'CONFLICT');
   const refusing = new WindowsDpapiProtector({ run: fakeRunner(() => ({ code: 1 })).run, env: { SystemRoot: 'C:\\Windows' }, files: { read: async () => ({ format: 'devsolux.remote.dpapi-key', version: 1, homeId: reference.homeId, protected: 'AAAA' }), write: async () => undefined } });

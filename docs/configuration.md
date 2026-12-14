@@ -664,8 +664,10 @@ Private directories/files are created with POSIX mode `0700`/`0600`. Windows use
 a protected directory ACL owned by the current user with only that user and SYSTEM
 allowed FullControl. New files receive explicit private ACLs. An editor's replacement
 file may inherit only those same two identities from the separately verified parent;
-foreign or broader access is rejected. Windows does not rely on `chmod` semantics.
-Built-in Windows PowerShell 5.1 must be available.
+foreign or broader access is rejected. When an elevated administrator saves it, the
+file is owned by BUILTIN\Administrators, which is accepted. Windows does not rely on
+`chmod` semantics. Built-in Windows PowerShell 5.1 must be available; each check
+runs it once and may take up to 30 seconds on a busy machine before failing closed.
 
 Existing unsafe permissions/ownership, symlink/junction ancestry, Windows reparse
 points, and multiply hardlinked private files fail instead of being repaired
@@ -679,8 +681,10 @@ Config is bounded to 64 KiB, the vault to 8 MiB and 128 credentials, and each
 baseline to 16 MiB.
 Updates use private temporary files, fsync, and atomic replacement. A crashed update
 can leave `.profile.lock`; remove a stale lock only after establishing that no
-corresponding update is running. The lock records its process ID, and the conflict
-error says whether that process is still running. Private JSON and stdin JSON may
+corresponding update is running. A second operation waits for a busy lock for 5
+seconds (30 on Windows, where each private file step runs PowerShell) before it
+reports a conflict. The lock records its process ID, and the conflict error says
+whether that process is still running. Private JSON and stdin JSON may
 start with a UTF-8 byte-order mark, as Windows PowerShell 5.1 writes. Malformed data fails closed; restore a trusted
 backup or repair it through an operator-controlled workflow. Windows/macOS execution
 and Windows ACL behavior still require release-platform verification; see

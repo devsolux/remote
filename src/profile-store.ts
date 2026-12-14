@@ -137,7 +137,12 @@ try {
   if ($directory) { $acl = [IO.Directory]::GetAccessControl($target) }
   else { $acl = [IO.File]::GetAccessControl($target) }
   if ($directory -and -not $acl.AreAccessRulesProtected) { throw 'inheritance' }
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) { throw 'owner' }
+  # Files an elevated administrator creates (an editor's atomic save, for example) are owned by
+  # BUILTIN\Administrators, Windows' default owner for such tokens. Administrators may take ownership of any
+  # file anyway, so, as OpenSSH for Windows does, that owner is trusted; who may access the data is still
+  # limited to exactly this user and SYSTEM by the rules below.
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne $user.Value -and $owner -ne 'S-1-5-32-544') { throw 'owner' }
   $seenUser = $false
   $seenSystem = $false
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
@@ -151,6 +156,9 @@ try {
 } catch { exit 1 }
 `;
 
+/** Windows PowerShell 5.1 starts in about a second, but much later on a loaded machine; same bound as the OS store helpers. */
+const WINDOWS_ACL_TIMEOUT_MS = 30_000;
+
 async function windowsAcl(target: string, action: 'protect' | 'verify' | 'ssh-key'): Promise<void> {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   if (!path.win32.isAbsolute(systemRoot) || systemRoot.startsWith('\\\\') || systemRoot.includes('\0')) {
@@ -160,13 +168,16 @@ async function windowsAcl(target: string, action: 'protect' | 'verify' | 'ssh-ke
   const executable = path.win32.join(powershellDirectory, 'powershell.exe');
   await new Promise<void>((resolve, reject) => {
     const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_ACL_SCRIPT, 'utf16le').toString('base64')], {
-      windowsHide: true, timeout: 10_000, maxBuffer: 4096,
+      windowsHide: true, timeout: WINDOWS_ACL_TIMEOUT_MS, maxBuffer: 4096,
       env: { SystemRoot: systemRoot, WINDIR: systemRoot, PSModulePath: path.win32.join(powershellDirectory, 'Modules') },
     }, (error, stdout) => {
-      if (error || stdout.trim() !== 'ok') {
+      if (error !== null && error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        // Fails closed, but not as an ACL verdict: a busy machine can delay PowerShell's start.
+        reject(new RemoteError('IO_ERROR', `Windows PowerShell did not finish checking private storage permissions within ${WINDOWS_ACL_TIMEOUT_MS / 1000} seconds. Retry; nothing was changed.`));
+      } else if (error || stdout.trim() !== 'ok') {
         reject(new RemoteError('ACCESS_DENIED', action === 'ssh-key'
           ? 'The SSH private key file must be owned by you, SYSTEM or Administrators and grant access to no one else, as OpenSSH for Windows requires. Fix it with icacls or recreate the key with ssh-keygen.'
-          : 'Private storage requires a protected Windows ACL owned by this user, granting access only to this user and SYSTEM.'));
+          : 'Private storage requires a protected Windows ACL owned by this user (or by Administrators, for files an elevated administrator created), granting access only to this user and SYSTEM.'));
       } else resolve();
     });
     child.stdin?.on('error', () => { /* The bounded child completion reports failure. */ });
@@ -332,8 +343,14 @@ async function lockConflict(lockPath: string): Promise<RemoteError> {
   return new RemoteError('CONFLICT', 'Another private storage update is in progress. If no Remote MCP process is running, inspect and remove the stale .profile.lock file.');
 }
 
+/**
+ * How long a second operation waits for a busy private lock before reporting a conflict. On Windows every private
+ * file step inside a locked section runs a PowerShell ACL check, so a normal section can take several seconds.
+ */
+const LOCK_WAIT_MS = process.platform === 'win32' ? 30_000 : 5_000;
+
 /** An exclusive cross-process lock avoids lost profile updates; stale locks fail closed. */
-export async function withPrivateLock<T>(directory: string, operation: () => Promise<T>, waitMs = 5000, signal?: AbortSignal): Promise<T> {
+export async function withPrivateLock<T>(directory: string, operation: () => Promise<T>, waitMs = LOCK_WAIT_MS, signal?: AbortSignal): Promise<T> {
   checkCancelled(signal);
   await ensurePrivateDirectory(directory);
   const lockPath = path.join(directory, '.profile.lock');

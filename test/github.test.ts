@@ -294,6 +294,10 @@ function fakeGh(fake: FakeGithub, options: GhOptions = {}) {
   return { calls, run };
 }
 
+// On Windows gh is trusted only under install locations named by the environment; the fake gh lives in the
+// user's temporary directory, so tests that pass their own environment keep these two variables.
+const windowsLocations: NodeJS.ProcessEnv = process.platform === 'win32' ? { LOCALAPPDATA: process.env.LOCALAPPDATA, USERPROFILE: process.env.USERPROFILE } : {};
+
 async function ghExecutable(t: test.TestContext): Promise<string> {
   const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'remote-fake-gh-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -356,7 +360,7 @@ test('GitHub CLI identities: a different gh account or an explicit token yields 
     identities.push(remote.identity); await remote.close();
   }
   const gh = fakeGh(new FakeGithub());
-  const remote = await connectGithub({ ...ghDefinition, credential: 'gh-token' }, credential, limits, { cli: { untrustedDirectories: [], configuredPath: executable, run: gh.run, env: { GH_TOKEN: 'inherited-token', GITHUB_TOKEN: 'inherited', GH_HOST: 'evil.example', HOME: '/home/test' } } });
+  const remote = await connectGithub({ ...ghDefinition, credential: 'gh-token' }, credential, limits, { cli: { untrustedDirectories: [], configuredPath: executable, run: gh.run, env: { ...windowsLocations, GH_TOKEN: 'inherited-token', GITHUB_TOKEN: 'inherited', GH_HOST: 'evil.example', HOME: '/home/test' } } });
   identities.push(remote.identity); await remote.close();
   assert.equal(new Set(identities).size, 3);
   assert(!identities.some(identity => identity.includes(TOKEN)));
@@ -373,7 +377,7 @@ test('GitHub Enterprise Server is addressed through gh with GH_ENTERPRISE_TOKEN 
   const executable = await ghExecutable(t);
   const gh = fakeGh(new FakeGithub());
   const enterprise = { ...ghDefinition, apiUrl: 'https://ghe.example.test/api/v3', credential: 'ghe' };
-  const remote = await connectGithub(enterprise, credential, limits, { cli: { untrustedDirectories: [], configuredPath: executable, run: gh.run, env: { GH_ENTERPRISE_TOKEN: 'inherited' } } });
+  const remote = await connectGithub(enterprise, credential, limits, { cli: { untrustedDirectories: [], configuredPath: executable, run: gh.run, env: { ...windowsLocations, GH_ENTERPRISE_TOKEN: 'inherited' } } });
   await remote.close();
   for (const call of gh.calls.filter(item => item.args[0] !== '--version')) {
     assert.equal(call.env.GH_ENTERPRISE_TOKEN, TOKEN);

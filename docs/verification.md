@@ -1,5 +1,27 @@
 # Verification record
 
+## Unreleased: Windows fixes, not yet run on Windows (2026-12-14)
+
+The fixes below were made from the log of the first Windows CI run (job
+151678217755 on `7cb872c`: 8 failures and a 28-minute hang). No Windows machine
+was available afterwards and GitHub Actions CI has been removed, so **none of
+these fixes has run on Windows**. On macOS 27.2.1 ARM64 with Node 24.24.0:
+
+| Check | Observed result |
+| --- | --- |
+| `make ci` | Exit 0: **205 tests: 197 passed, 0 failed, 8 skipped** (5 need Windows, 1 the opt-in Linux keyring, 2 a case-sensitive filesystem) |
+| `make security` | Exit 0: gitleaks found no leaks in 16 commits; trivy reported 0 vulnerabilities, secrets and misconfigurations |
+
+| Windows failure in that log | Diagnosis | Change |
+| --- | --- | --- |
+| `mcp.test.js` never finished (cancelled after 28 minutes) | The folder removal hook ran before the hook that stops the server, failed with the server's working directory still inside it, and node:test then skipped the server shutdown | One hook stops the server, then removes the folder with retries |
+| MCP startup failure test: `ACCESS_DENIED` | The test wrote its config straight into a temporary folder, which inherits open ACLs on Windows; refusing it is correct | The config goes in a new private subfolder |
+| Editor atomic save: `ACCESS_DENIED` | Likely cause: Windows makes BUILTIN\Administrators the owner of files an elevated administrator creates (the runner's default), and private storage required the current user as owner | That owner is accepted, as in OpenSSH for Windows; access is still limited to this user and SYSTEM. A new Windows-only test checks that a file also granting Everyone is still refused |
+| Two projects sharing a destination: wrong rejection after 7.3 s | Consistent with the second apply giving up on the 5-second lock wait while the first ran PowerShell ACL checks | The lock wait is 30 seconds on Windows; the test now prints the actual reason if it fails |
+| Doctor: GitHub CLI `refused` | The test passed an empty environment, so no Windows install location was trusted for its fake `gh` | The test passes `LOCALAPPDATA` and `USERPROFILE` on Windows, and expects the OpenSSH named pipe there |
+| GitHub CLI identity and Enterprise tests: `ACCESS_DENIED` | Same cause as the doctor test | Same change |
+| Real DPAPI round trip: timed out after 30 s | **Cause not found.** The ACL helper, which works on that runner, differs in its environment, so the DPAPI helper now uses the same minimal environment and reads its request before loading System.Security | Unverified until it runs on Windows |
+
 ## Unreleased: local-first verification (2026-12-14)
 
 The GitHub Actions CI workflow was removed; all checks now run locally. On macOS

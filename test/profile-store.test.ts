@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { runAdminCommand } from '../src/admin-cli.js';
@@ -226,6 +228,17 @@ test('Windows accepts an editor atomic save inheriting only the protected parent
   await writeFile(replacement, JSON.stringify({ roots: [], allowWrite: false }), { mode: 0o600 });
   await rename(replacement, target);
   assert.deepEqual(await readPrivateJson(target), { roots: [], allowWrite: false });
+});
+
+test('Windows refuses a private file that also grants Everyone access, whoever owns it', { skip: process.platform !== 'win32' ? 'Requires Windows filesystem ownership and ACL execution.' : false }, async t => {
+  // The other side of the owner rule above: an Administrators owner is accepted, broader access never is.
+  const base = await mkdtemp(path.join(fixtureRoot, 'remote-windows-everyone-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const target = path.join(base, 'private', 'config.json');
+  await writePrivateJson(target, { roots: [] });
+  const icacls = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  await promisify(execFile)(icacls, [target, '/grant', '*S-1-1-0:(R)'], { windowsHide: true });
+  await assert.rejects(readPrivateJson(target), (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED');
 });
 
 test('Windows private storage preserves Unicode paths across its native ACL subprocess', { skip: process.platform !== 'win32' ? 'Requires Windows PowerShell and native ACL execution.' : false }, async t => {

@@ -232,10 +232,11 @@ export class SecretServiceProtector implements KeyProtector {
 const WINDOWS_DPAPI_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 try {
-  Add-Type -AssemblyName System.Security
+  # Read the request first, exactly as the private storage ACL script does, before loading anything else.
   $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)
   try { $request = Microsoft.PowerShell.Utility\ConvertFrom-Json ($reader.ReadToEnd()) }
   finally { $reader.Dispose() }
+  Add-Type -AssemblyName System.Security
   $data = [Convert]::FromBase64String([string]$request.data)
   $entropy = [Text.Encoding]::UTF8.GetBytes([string]$request.entropy)
   $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
@@ -264,8 +265,9 @@ export class WindowsDpapiProtector implements KeyProtector {
       throw unavailableError('Windows DPAPI', 'A trusted Windows system directory is required.');
     }
     const directory = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
-    const env = helperEnvironment(this.options.env ?? process.env, ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'USERNAME', 'USERDOMAIN', 'TEMP', 'TMP'],
-      { SystemRoot: systemRoot, WINDIR: systemRoot, PSModulePath: path.win32.join(directory, 'Modules') });
+    // DPAPI's CurrentUser scope follows the process token, not environment variables. The environment is the same
+    // minimal one the private storage ACL helper runs with, so the user's profile settings cannot slow or redirect it.
+    const env = helperEnvironment({}, [], { SystemRoot: systemRoot, WINDIR: systemRoot, PSModulePath: path.win32.join(directory, 'Modules') });
     return { executable: path.win32.join(directory, 'powershell.exe'), env };
   }
 
