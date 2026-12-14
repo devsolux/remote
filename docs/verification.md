@@ -1,6 +1,6 @@
 # Verification record
 
-## Unreleased: Windows fixes, not yet run on Windows (2026-12-14)
+## 2.2.0: Windows fixes, not yet run on Windows (2026-12-14)
 
 The fixes below were made from the log of the first Windows CI run (job
 151678217755 on `7cb872c`: 8 failures and a 28-minute hang). No Windows machine
@@ -11,6 +11,7 @@ these fixes has run on Windows**. On macOS 27.2.1 ARM64 with Node 24.24.0:
 | --- | --- |
 | `make ci` | Exit 0: **205 tests: 197 passed, 0 failed, 8 skipped** (5 need Windows, 1 the opt-in Linux keyring, 2 a case-sensitive filesystem) |
 | `make security` | Exit 0: gitleaks found no leaks in 16 commits; trivy reported 0 vulnerabilities, secrets and misconfigurations |
+| Release 2.2.0 (after the version bump) | `make ci` exit 0 with the same totals; `node plugin/dist/remote.mjs --version` prints `Remote MCP 2.2.0`; `make dist` built `.build/remote-plugin-2.2.0.zip` with 23 files and its SHA-256 sidecar verified with `shasum -a 256 -c` |
 
 | Windows failure in that log | Diagnosis | Change |
 | --- | --- | --- |
@@ -22,7 +23,7 @@ these fixes has run on Windows**. On macOS 27.2.1 ARM64 with Node 24.24.0:
 | GitHub CLI identity and Enterprise tests: `ACCESS_DENIED` | Same cause as the doctor test | Same change |
 | Real DPAPI round trip: timed out after 30 s | **Cause not found.** The ACL helper, which works on that runner, differs in its environment, so the DPAPI helper now uses the same minimal environment and reads its request before loading System.Security | Unverified until it runs on Windows |
 
-## Unreleased: local-first verification (2026-12-14)
+## 2.2.0: local-first verification (2026-12-14)
 
 The GitHub Actions CI workflow was removed; all checks now run locally. On macOS
 27.2.1 ARM64 (Apple M4) with Node 24.24.0, gitleaks 8.30.1, trivy 0.77.0 and

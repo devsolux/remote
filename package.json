@@ -1,6 +1,6 @@
 {
   "name": "@devsolux/remote",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Remote MCP: named project sync over FTP, SFTP, S3 and GitHub for Claude and Codex",
   "type": "module",
   "license": "MIT",

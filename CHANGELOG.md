@@ -1,10 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 — 2026-12-14
+
+Fixes for the Windows failures found in 2.1.0, and local-only verification. The
+tools, configuration and credentials are unchanged from 2.1.0.
+
+### Known issues
+
+- Windows is still unverified. The fixes below were made from the log of the first
+  Windows test run and have not run on Windows yet; the cause of the DPAPI helper
+  timeout was not found.
+- On Windows every private file check starts Windows PowerShell, which takes about
+  a second, so commands that touch private storage are slow there.
 
 ### Windows fixes
-
-These were diagnosed from the first Windows CI log and have not yet run on Windows.
 
 - Private storage accepted only files owned by the current user. Windows makes
   BUILTIN\Administrators the owner of files an elevated administrator creates, so
