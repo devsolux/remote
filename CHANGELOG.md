@@ -1,5 +1,107 @@
 # Changelog
 
+## 2.0.0 — 2026-12-14
+
+Security and reliability upgrade, SFTP on node-ssh, and a GitHub release deployer.
+This is a major version because 1.0.0 saved credentials are no longer read; see
+the breaking changes below.
+
+### Breaking changes
+
+- Saved credentials are no longer read from or written to a plaintext
+  `credentials.json`. Add each credential again with `credential set` (stdin), then
+  delete the old `credentials.json` from the Remote MCP home and rotate those
+  secrets: deleting a file does not erase copies on SSDs, in snapshots or backups.
+
+### Credentials
+
+- Saved credentials are encrypted (AES-256-GCM, Node's built-in crypto) in
+  `credentials.vault.json` under a per-home random key held by the OS: the macOS
+  login keychain, the Linux/BSD Secret Service (`secret-tool`), or Windows DPAPI. A
+  locked or unavailable store fails with guidance; there is no plaintext fallback.
+  No native module, compiled helper or download was added.
+- `credential set` reports whether it replaced an entry; `credential list` adds update
+  times and the storage state. S3 credentials accept an `expiration`.
+- New `doctor` command: nonsecret diagnostics for runtime, installation hash,
+  configuration, credential store and vault key, GitHub CLI version and login, SSH
+  agent, and per-remote prerequisites (GitHub deploy mode, SFTP key file state).
+
+### Providers
+
+- GitHub has two deployers. `"deploy": "branch"` (the default, the previous
+  behavior) publishes one non-force commit to an existing branch.
+  `"deploy": "release"` publishes files as the assets of the release named by `tag`:
+  verified downloads (size and SHA-256 digest), create-only uploads, and staged
+  replacement (upload under a temporary name, recheck, delete, rename). The release
+  is created only with `createRelease` (a draft unless `draft: false`); releases are
+  never deleted and tags never moved. Push previews refuse names that cannot be
+  release assets.
+- GitHub uses GitHub CLI (`gh api`) whenever it is installed, with its own login or
+  an explicitly configured token passed only to the `gh` child process, and falls
+  back to the built-in HTTP client only when `gh` is absent. A broken (dangling
+  link, not executable), outdated (< 2.40.0), unauthenticated or untrusted `gh` is
+  an error, never a silent switch. `gh` is found at runtime in absolute `PATH`
+  entries and standard install locations, can be pinned with `githubCliPath`, runs
+  as its resolved path, and is refused inside approved roots, projects or the Remote
+  MCP home, or when another user could replace it (the file or any directory above
+  it; Windows: outside the standard install locations). It runs without a shell,
+  prompts or inherited token/host variables. `transport` (`auto`, `cli`, `api`)
+  selects explicitly. GitHub Enterprise Server and GHE.com are supported through
+  `gh --hostname`.
+- GitHub rate limits (429, or 403 with rate-limit headers) are retried at most twice
+  for reads and object creation; branch updates and release changes are never
+  retried. A 403 without rate-limit headers is reported as a permission or rule
+  refusal.
+- SFTP now uses [node-ssh](https://node-ssh.com/) 14.0.0 (over the same pure-
+  JavaScript `ssh2` protocol stack); `src/` no longer imports `ssh2` directly. It
+  adds `auth: "agent"` (`SSH_AUTH_SOCK`, `agentSocket`, the Windows OpenSSH pipe, or
+  `"pageant"` on Windows) and `auth: "privateKeyPath"`: `~/`, absolute POSIX and
+  Windows paths, with OpenSSH's ownership and permission rules (POSIX modes, Windows
+  ACLs); encrypted files must go through an agent. Each connection offers exactly one
+  method. Stored private keys are checked before connecting, and authentication
+  failures report `ACCESS_DENIED` naming the method.
+- S3 adds `awsProfile` for named AWS CLI profiles, sent only to AWS-operated HTTPS
+  endpoints; there is still no ambient or default-chain fallback.
+
+### Synchronization and file safety
+
+- Plans are bound to the remote's authenticated identity and transport
+  guarantees; a changed credential, `gh` account, SSH method or transport between
+  preview and apply refuses the plan.
+- Applies to the same FTP/SFTP server, S3 bucket, GitHub branch or GitHub release
+  are serialized across projects and processes with a destination lock.
+- Pull refuses to write `.mcp.json`, `.claude/settings*.json`, `.claude/hooks/` and
+  `.codex/config.toml` (previously only MCP file tools refused them), so remote
+  content cannot install host hooks or MCP servers. Exclude or review such paths.
+- Mandatory sync exclusions add `.gnupg/`, `.pgpass`, `.pypirc`, GitHub CLI's
+  `gh/hosts.yml`, `.docker/config.json`, `.kube/config`, and Remote MCP vault files.
+- MCP file tools deny well-known credential locations (`~/.ssh`, `~/.aws`, `~/.gnupg`,
+  GitHub CLI, Docker, Kubernetes, cloud CLIs, keychains, DPAPI directories, and
+  configured SFTP `privateKeyPath` files) even inside an approved root.
+- A baseline matches only its exact project and remote definition (authentication
+  settings excepted); there is no compatibility path for older baseline bindings.
+- Remote snapshots read file contents with bounded concurrency (four requests).
+
+### Tests and tooling
+
+- New suites cover the vault, OS backends (with fake runners on every platform and
+  a real throwaway macOS keychain), GitHub CLI discovery and trust, environment,
+  subprocess bounds, HTTP/CLI transport parity for both GitHub deployers, SFTP over
+  node-ssh with agent and `privateKeyPath` authentication against a real loopback
+  SSH server and SSH agent protocol, S3 profiles and expiration, plan identity
+  binding, destination locking, pull guards, doctor output, and the MCP registry's
+  lack of credential surfaces. Subprocess tests that store credentials use a
+  test-only entry point, so the suite never writes to a developer's real OS
+  credential store.
+- CI runs `npm run check` on Ubuntu, macOS and Windows with pinned actions.
+- `AGENTS.md` (imported by `CLAUDE.md`) documents the main-only workflow, commands,
+  generated files and security rules for AI coding agents.
+- The build's license inventory records `shell-escape@0.2.0` (a node-ssh
+  dependency that declares MIT without shipping a license file) from an explicit,
+  version-pinned allowlist.
+- Fixed an intermittent test-fixture failure caused by ssh2 occasionally generating
+  an ed25519 key its own parser rejects.
+
 ## 1.0.0 — 2026-12-14
 
 First standalone Remote MCP release for Claude Code and Codex CLI, with a local
@@ -30,4 +132,4 @@ operator CLI. Requires Node.js 24 or newer.
   locally. `make clean` clears repository-local build output, archives, coverage,
   and caches. Release checks run through the Makefile.
 
-See the [migration guide](docs/migration.md) and [verification record](docs/verification.md).
+See the [verification record](docs/verification.md).
