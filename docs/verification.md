@@ -15,8 +15,14 @@ commit that tracks `dist/`):
 | Cached copy | `cache/devsolux-remote/remote/2.0.0/dist/remote.mjs --version` prints `Remote MCP 2.0.0`; its SHA-256 equals the v2.0.0 release asset |
 | Dependency install | Claude Code installed the lockfile's packages into the cached copy (115 top-level entries, about 95 MB, including devDependencies such as TypeScript and esbuild). esbuild's JavaScript launcher was left in place, consistent with the documented `--ignore-scripts`. The server does not load any of them. |
 
-Fetching the marketplace from GitHub itself (`claude plugin marketplace add
-devsolux/remote`) was not run here. The Codex CLI, ChatGPT desktop and Antigravity
+**Claude Code install from GitHub.** After `main` was pushed, the same isolated
+setup ran `claude plugin marketplace add devsolux/remote` against github.com: the
+marketplace clone was at `03ec89d`, `claude plugin install remote@devsolux-remote`
+installed version 2.0.0, `claude mcp list` reported the server started from the
+cached `dist/remote.mjs` as **Connected**, the cached runtime matched the release
+asset's SHA-256, and the cache again held about 95 MB of installed packages.
+
+The Codex CLI, ChatGPT desktop and Antigravity
 GitHub routes were not run (no `codex` or `agy` binary on this machine); their
 commands follow the vendors' documentation. Claude Code documents the dependency
 install as running only when the plugin root has both `package.json` and a

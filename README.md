@@ -73,7 +73,7 @@ GitHub, including the prebuilt runtime in `dist/`; no build step is needed.
 
 | Host | Install source | Checked in this repository |
 | --- | --- | --- |
-| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add, install and MCP connection from a git clone of `main` |
+| Claude Code | `devsolux/remote` | 2.1.282 on macOS: marketplace add from GitHub, install and MCP connection |
 | Codex CLI | `devsolux/remote` | 0.177.4: manifests, loader and command forms; GitHub sources follow OpenAI's documentation |
 | Codex in the ChatGPT desktop app | `devsolux/remote` | Manifests and catalog; desktop route not run |
 | Antigravity CLI 1.5.9+ | `https://github.com/devsolux/remote` | Portable manifest schema; CLI not run |
