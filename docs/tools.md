@@ -101,8 +101,9 @@ bytes; provider `revision` is a separate opaque concurrency token. Unsafe,
 excluded, ambiguous, or nonportable paths are denied.
 
 `project_status` classifies files as `synced`, `local_only`, `remote_only`,
-`local_modified`, `remote_modified`, `local_deleted`, `remote_deleted`, or
-`conflict`. Each comparison includes path/status and available local/remote hash,
+`local_modified`, `remote_modified`, `local_deleted`, `remote_deleted`,
+`conflict`, or `private_key` (reported by path only; see [sync semantics](sync.md)).
+Each comparison includes path/status and available local/remote hash,
 size, and revision metadata. See [sync semantics](sync.md) for deletion handling
 and first comparisons without a baseline.
 

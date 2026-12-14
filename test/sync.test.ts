@@ -268,6 +268,36 @@ test('credential files never enter a push or pull plan and remote copies stay un
   await assert.rejects(f.sync.readRemote({ project: 'app', path: 'deploy.key' }), /excluded/);
 });
 
+test('private keys under any name are reported by path and never compared, transferred or shown', async t => {
+  const f = await fixture(t);
+  const key = (comment: string) => `-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-only ${comment}\n-----END OPENSSH PRIVATE KEY-----\n`;
+  await mkdir(path.join(f.workspace, 'deploy'));
+  await f.put('deploy/backup_ed25519', key('local')); await f.put('index.html', 'public');
+  await f.put('shared.txt', key('local copy'));
+  f.remote.set('old/server_key', key('remote')); f.remote.set('notes.txt', 'remote');
+  // A path that is a key on only one side is still kept out on both: the other side is never overwritten with it.
+  f.remote.set('shared.txt', 'remote text');
+  const status = await f.sync.status({ project: 'app' });
+  assert.equal(counts(status).private_key, 3);
+  const push = await f.sync.plan({ project: 'app', direction: 'push' });
+  const items = (push.entries as { items: Array<{ path: string; kind: string; status?: string }> }).items;
+  assert.deepEqual(items.filter(item => item.kind === 'change').map(item => item.path), ['index.html']);
+  assert.deepEqual(items.filter(item => item.status === 'private_key').map(item => item.path).sort(), ['deploy/backup_ed25519', 'old/server_key', 'shared.txt']);
+  assert(!JSON.stringify(push).includes('fixture-only'), 'no key contents in the plan');
+  await f.sync.apply({ plan_id: planId(push) });
+  assert.equal(f.remote.files.get('deploy/backup_ed25519'), undefined);
+  assert.equal(f.remote.files.get('shared.txt')?.data.toString(), 'remote text');
+  const pull = await f.sync.plan({ project: 'app', direction: 'pull' });
+  assert.deepEqual((pull.entries as { items: Array<{ path: string; kind: string }> }).items.filter(item => item.kind === 'change').map(item => item.path), ['notes.txt']);
+  await f.sync.apply({ plan_id: planId(pull) });
+  await assert.rejects(stat(path.join(f.workspace, 'old/server_key')), { code: 'ENOENT' });
+  assert.equal((await f.get('shared.txt')).toString(), key('local copy'));
+  const baseline = JSON.parse(await readFile(path.join(f.privateHome, 'state', 'app', 'baseline.json'), 'utf8')) as { files: Record<string, string> };
+  assert.deepEqual(Object.keys(baseline.files).sort(), ['index.html', 'notes.txt']);
+  await assert.rejects(f.sync.readRemote({ project: 'app', path: 'old/server_key' }),
+    (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && /private key/.test(error.message) && !error.message.includes('fixture-only'));
+});
+
 test('remote previews paginate safely and never return excluded secrets or binary text', async t => {
   const f = await fixture(t);
   f.remote.set('a.txt', 'first\nsecond\nthird'); f.remote.set('b.txt', 'b');

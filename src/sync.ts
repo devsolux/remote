@@ -9,10 +9,10 @@ import { connectRemote, type RemoteConnector } from './remote/factory.js';
 import { validateRemotePath } from './remote/paths.js';
 import type { KeyProtector } from './secure-store.js';
 import type { Credential, ProjectDefinition, RemoteDefinition, RemoteFileSystem, RemoteLimits, RemoteWrite } from './remote/types.js';
-import { LocalWorkspace, ProjectFilter, sha256, type FileSnapshot, type Snapshot } from './workspace.js';
+import { LocalWorkspace, privateKeyContent, ProjectFilter, sha256, type FileSnapshot, type Snapshot } from './workspace.js';
 
 type Direction = 'push' | 'pull';
-type FileStatus = 'synced' | 'local_only' | 'remote_only' | 'local_modified' | 'remote_modified' | 'local_deleted' | 'remote_deleted' | 'conflict';
+type FileStatus = 'synced' | 'local_only' | 'remote_only' | 'local_modified' | 'remote_modified' | 'local_deleted' | 'remote_deleted' | 'conflict' | 'private_key';
 type Json = Record<string, unknown>;
 interface Comparison {
   readonly path: string;
@@ -130,7 +130,7 @@ export function assertPortableTree(paths: Iterable<string>, crossSide = false, d
 }
 
 function fingerprint(snapshot: Snapshot): unknown {
-  return [snapshot.revision ?? null, [...(snapshot.directories ?? [])].sort(), [...snapshot.files.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([name, file]) => [name, file.hash, file.size, file.revision ?? null])];
+  return [snapshot.revision ?? null, [...(snapshot.directories ?? [])].sort(), [...(snapshot.privateKeys ?? [])].sort(), [...snapshot.files.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([name, file]) => [name, file.hash, file.size, file.revision ?? null])];
 }
 
 function inspectedFingerprint(value: Inspected): string {
@@ -138,9 +138,12 @@ function inspectedFingerprint(value: Inspected): string {
 }
 
 function compare(local: Snapshot, remote: Snapshot, baseline: State): Comparison[] {
-  const names = [...new Set([...local.files.keys(), ...remote.files.keys()])].sort();
+  // A private key on either side keeps that path out of the comparison on both sides; it is only reported.
+  const keys = new Set([...(local.privateKeys ?? []), ...(remote.privateKeys ?? [])]);
+  const names = [...new Set([...local.files.keys(), ...remote.files.keys(), ...keys])].sort();
   assertPortableTree(names, true, [...(local.directories ?? []), ...(remote.directories ?? [])]);
   return names.map(name => {
+    if (keys.has(name)) return { path: name, status: 'private_key' as const };
     const left = local.files.get(name);
     const right = remote.files.get(name);
     const base = baseline.files.get(name);
@@ -301,13 +304,18 @@ export class SyncService {
           throw new RemoteError('CONFLICT', 'The remote changed during comparison. Retry to obtain a fresh preview.');
         }
         if (!content.revision) throw new RemoteError('NOT_SUPPORTED', 'The provider did not return a usable file revision.');
+        if (privateKeyContent(content.data)) return undefined;
         return { hash: sha256(content.data), size: content.data.length, revision: content.revision };
       } finally { content.data.fill(0); }
     });
-    for (const [index, item] of selected.entries()) files.set(item.path, contents[index]!);
+    const privateKeys: string[] = [];
+    for (const [index, item] of selected.entries()) {
+      const file = contents[index];
+      if (file === undefined) privateKeys.push(item.path); else files.set(item.path, file);
+    }
     const directories = listing.directories ?? [];
     assertPortableTree(allPaths, false, directories);
-    return { files, directories, ...(listing.revision !== undefined ? { revision: listing.revision } : {}) };
+    return { files, directories, privateKeys, ...(listing.revision !== undefined ? { revision: listing.revision } : {}) };
   }
 
   private async inspect(context: Context, remote: RemoteFileSystem, signal: AbortSignal): Promise<Inspected> {
@@ -323,7 +331,7 @@ export class SyncService {
     const bounds = pagination(args);
     return this.useRemote(context, signal, async (remote, deadline) => {
       const view = await this.inspect(context, remote, deadline);
-      const counts = Object.fromEntries(['synced', 'local_only', 'remote_only', 'local_modified', 'remote_modified', 'local_deleted', 'remote_deleted', 'conflict'].map(status => [status, 0])) as Record<FileStatus, number>;
+      const counts = Object.fromEntries(['synced', 'local_only', 'remote_only', 'local_modified', 'remote_modified', 'local_deleted', 'remote_deleted', 'conflict', 'private_key'].map(status => [status, 0])) as Record<FileStatus, number>;
       for (const file of view.comparisons) counts[file.status]++;
       return {
         project: context.name, provider: remote.kind, counts,
@@ -357,6 +365,10 @@ export class SyncService {
       if (filter.excludes(args.path)) throw new RemoteError('ACCESS_DENIED', 'The requested remote file is excluded by the project policy.');
       const file = await remote.read(args.path, deadline);
       if (file.data.length > context.limits.maxFileBytes) throw new RemoteError('LIMIT_EXCEEDED', 'The remote file exceeds maxFileBytes.');
+      if (privateKeyContent(file.data)) {
+        file.data.fill(0);
+        throw new RemoteError('ACCESS_DENIED', 'The remote file holds a private key. Remote MCP never shows or transfers private keys.');
+      }
       let text: string;
       try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.data); }
       catch { throw new RemoteError('NOT_SUPPORTED', 'Remote file previews require UTF-8 text. Binary files can still be synchronized.'); }

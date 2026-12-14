@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+Security fixes from a white-box review using the bughunter Node.js hunting
+classes (prototype pollution, command injection, path traversal and `/proc`
+reads, template injection). No prototype pollution, shell injection or
+template sinks were found; these gaps were:
+
+- Sync now excludes private keys by **content** as well as by name. A file that
+  starts with a PEM `PRIVATE KEY` header or a PuTTY key header, under any name
+  (for example `deploy/backup_ed25519`), was previously pushed, pulled and shown
+  by `remote_read_file` unless its name matched a known key name. Such a path
+  is now reported with the new status `private_key` by path only, never
+  transferred in either direction, and refused by `remote_read_file`.
+- More mandatory exclusions by name: PKCS#12, Java and KeePass key stores
+  (`*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`) and tool credential files
+  (`.my.cnf`, `.s3cfg`, `.boto`, `.dockercfg`, `.terraformrc`, `terraform.rc`,
+  `.vault-token`).
+- File tools and pull now refuse other MCP hosts' project server definitions,
+  which name commands those hosts start: `.vscode/mcp.json`, `.cursor/mcp.json`
+  and `.gemini/settings.json`, like `.mcp.json` and `.codex/config.toml` before.
+- On macOS, refusals of private storage, credential locations and protected
+  files now ignore letter case and Unicode form, as macOS volumes do by default.
+  A credential folder created after startup with other letter case (`~/.AWS`)
+  was readable by file tools until the next restart.
+
 - SFTP `privateKeyPath` now refuses a public key with the fix instead of a
   misleading error. A path ending in `.pub` is refused when the remote is added
   (and by `doctor`), and a key file whose contents are an OpenSSH, RFC 4716 or

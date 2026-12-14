@@ -45,6 +45,29 @@ test('path comparisons preserve POSIX case', { skip: process.platform === 'win32
   await assert.rejects(f.policy.resolve(path.join(caseDifferent, 'secret.txt')), { code: 'ACCESS_DENIED' });
 });
 
+test('on macOS, private and credential locations are refused in any letter case or Unicode form', async (t) => {
+  const f = await fixture(t);
+  const home = path.join(f.root, 'home');
+  const sensitive = [path.join(home, '.aws'), path.join(home, 'Caf\u00e9', '.ssh')];
+  const config = { ...f.config, sensitivePaths: sensitive, protectedPaths: sensitive };
+  // Pure path comparisons, so this runs on every OS: a credential folder created after startup as .AWS is .aws on macOS.
+  const mac = new PathPolicy(config, 'darwin');
+  for (const candidate of [path.join(home, '.AWS', 'credentials'), path.join(home, '.aws', 'config'), path.join(home, 'Cafe\u0301', '.SSH', 'id_ed25519')]) {
+    assert.equal(mac.isSensitive(candidate), true, candidate);
+    assert.throws(() => mac.assertWritable(candidate), { code: 'ACCESS_DENIED' }, candidate);
+  }
+  assert.equal(mac.isSensitive(path.join(home, 'aws-notes', 'readme.txt')), false);
+  // Elsewhere the exact spelling still decides, as case-sensitive filesystems do.
+  assert.equal(new PathPolicy(config, 'linux').isSensitive(path.join(home, '.AWS', 'credentials')), false);
+  if (process.platform !== 'darwin') return;
+  // The real bypass: the folder did not exist at startup and was then created with other letter case.
+  await mkdir(path.join(home, '.AWS'), { recursive: true });
+  await writeFile(path.join(home, '.AWS', 'credentials'), '[default]');
+  const live = new PathPolicy(config);
+  await assert.rejects(live.resolve(path.join(home, '.aws', 'credentials')), { code: 'ACCESS_DENIED' });
+  await assert.rejects(live.resolve(path.join(home, '.AWS', 'credentials')), { code: 'ACCESS_DENIED' });
+});
+
 test('path policy snapshots mutable configuration arrays', async (t) => {
   const f = await fixture(t);
   const roots = [f.root];
@@ -290,7 +313,8 @@ test('file tools refuse Git internals and agent-host command settings but keep o
   await writeFile(path.join(f.root, 'hook.txt'), 'echo fixture');
   // Each of these runs commands during ordinary git use or agent sessions, so a write grant would act as an exec grant.
   for (const target of ['.git/config', '.git/hooks/pre-commit', '.GIT/info/exclude', 'nested/.git', '.git./config', '.claude/settings.json',
-    '.claude/settings.local.json', '.Claude/hooks/run.sh', '.codex/config.toml', '.mcp.json', 'nested/.mcp.json']) {
+    '.claude/settings.local.json', '.Claude/hooks/run.sh', '.codex/config.toml', '.mcp.json', 'nested/.mcp.json',
+    '.vscode/mcp.json', '.cursor/mcp.json', '.Cursor/MCP.json', '.gemini/settings.json', 'apps/web/.vscode/mcp.json']) {
     await assert.rejects(f.files.writeFile({ path: target, content: 'fixture' }), { code: 'ACCESS_DENIED' }, target);
   }
   await assert.rejects(f.files.editBlock({ path: '.git/config', old_text: '[core]', new_text: '[core]\n\tfsmonitor = fixture', expected_hash: digest('[core]\n') }), { code: 'ACCESS_DENIED' });
@@ -298,7 +322,7 @@ test('file tools refuse Git internals and agent-host command settings but keep o
   await assert.rejects(f.files.createDirectory({ path: '.claude/hooks' }), { code: 'ACCESS_DENIED' });
   assert.equal(await readFile(path.join(f.root, '.git', 'config'), 'utf8'), '[core]\n');
   assert.deepEqual(await readdir(path.join(f.root, '.git', 'hooks')), []);
-  for (const allowed of ['.gitignore', '.github/workflows/ci.yml', '.claude/agents/reviewer.md', 'scripts/build.sh']) {
+  for (const allowed of ['.gitignore', '.github/workflows/ci.yml', '.claude/agents/reviewer.md', 'scripts/build.sh', '.vscode/settings.json', '.gemini/GEMINI.md']) {
     await mkdir(path.dirname(path.join(f.root, allowed)), { recursive: true });
     assert.equal((await f.files.writeFile({ path: allowed, content: 'fixture' })).created, true, allowed);
   }

@@ -9,6 +9,17 @@ function contains(root: string, candidate: string): boolean {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+/**
+ * Refusals (private storage, credential locations, protected runtime files) err toward refusing. macOS volumes are
+ * case- and normalization-insensitive by default, so `~/.AWS` created after startup is `~/.aws`; Windows' path
+ * comparison already ignores case.
+ */
+function foldedContains(root: string, candidate: string, platform: NodeJS.Platform): boolean {
+  if (platform !== 'darwin') return contains(root, candidate);
+  const fold = (value: string) => value.normalize('NFC').toLowerCase();
+  return contains(fold(root), fold(candidate));
+}
+
 /** One immutable authority snapshot, shared by the file and process services. */
 export class PathPolicy {
   private readonly roots: readonly string[];
@@ -16,7 +27,7 @@ export class PathPolicy {
   private readonly sensitivePaths: readonly string[];
   private readonly allowWrite: boolean;
 
-  constructor(config: RuntimeConfig) {
+  constructor(config: RuntimeConfig, private readonly platform: NodeJS.Platform = process.platform) {
     this.roots = Object.freeze([...config.roots].map((root) => path.resolve(root)));
     this.protectedPaths = Object.freeze([...config.protectedPaths].map((item) => path.resolve(item)));
     this.sensitivePaths = Object.freeze([...config.sensitivePaths].map((item) => path.resolve(item)));
@@ -33,14 +44,14 @@ export class PathPolicy {
   }
 
   isSensitive(candidate: string): boolean {
-    return this.sensitivePaths.some((item) => contains(item, path.resolve(candidate)));
+    return this.sensitivePaths.some((item) => foldedContains(item, path.resolve(candidate), this.platform));
   }
 
   assertWritable(canonical?: string): void {
     if (!this.allowWrite) throw new RemoteError('ACCESS_DENIED', 'File mutations are disabled in the startup configuration.');
     if (canonical !== undefined) {
       this.assertInside(canonical);
-      if (this.protectedPaths.some((item) => contains(item, canonical) || contains(canonical, item))) {
+      if (this.protectedPaths.some((item) => foldedContains(item, canonical, this.platform) || foldedContains(canonical, item, this.platform))) {
         throw new RemoteError('ACCESS_DENIED', 'The operation would modify protected configuration or runtime files.');
       }
     }
@@ -56,12 +67,16 @@ export class PathPolicy {
       // Compare like case-insensitive filesystems do, including Windows' trailing dot and space stripping.
       const segments = path.relative(root, canonical).split(path.sep)
         .map((segment) => segment.normalize('NFC').toLowerCase().replace(/[ .]+$/u, ''));
+      const next = (index: number) => segments[index + 1] ?? '';
       const controlled = segments.some((segment, index) => segment === '.git' || segment === '.mcp.json'
-        || (segment === '.claude' && /^(?:settings(?:\.local)?\.json|hooks)$/u.test(segments[index + 1] ?? ''))
-        || (segment === '.codex' && segments[index + 1] === 'config.toml'));
+        || (segment === '.claude' && /^(?:settings(?:\.local)?\.json|hooks)$/u.test(next(index)))
+        || (segment === '.codex' && next(index) === 'config.toml')
+        // Other MCP hosts' project server definitions: each entry names a command the host starts.
+        || ((segment === '.vscode' || segment === '.cursor') && next(index) === 'mcp.json')
+        || (segment === '.gemini' && next(index) === 'settings.json'));
       if (controlled) {
         throw new RemoteError('ACCESS_DENIED', subject === 'pull'
-          ? 'Pull cannot write Git internals or agent-host settings, hooks and MCP definitions (.mcp.json, .claude/settings*.json, .claude/hooks, .codex/config.toml): remote content would gain the ability to run commands. Add the path to the project exclude list, or review and copy it manually.'
+          ? 'Pull cannot write Git internals or agent-host settings, hooks and MCP definitions (.mcp.json, .claude/settings*.json, .claude/hooks, .codex/config.toml, .vscode/mcp.json, .cursor/mcp.json, .gemini/settings.json): remote content would gain the ability to run commands. Add the path to the project exclude list, or review and copy it manually.'
           : 'File tools cannot modify Git internals or agent-host settings, hooks and MCP definitions; they run commands outside an explicit request. Edit them manually.');
       }
     }

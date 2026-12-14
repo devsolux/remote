@@ -74,6 +74,7 @@ application data remain protected regardless of a project's write permission.
 | `local_deleted` | Local is missing; remote still matches baseline | Report and skip; no remote deletion |
 | `remote_deleted` | Remote is missing; local still matches baseline | Report and skip; no local deletion |
 | `conflict` | Both differ, or a changed file conflicts with a deletion | Block the plan until resolved or explicitly overridden |
+| `private_key` | The file on either side is a private key (see [exclusions](#exclusions-and-portable-files)) | Report by path and skip in both directions |
 
 Changes in the opposite direction are skipped. **No deletion is propagated**,
 and a recorded deletion is not automatically restored by ordinary push/pull.
@@ -127,11 +128,22 @@ The same project filters apply to local and remote paths:
    and Remote MCP temporary files, plus common credential files: `.npmrc`, `.netrc`,
    `_netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, SSH private keys (`id_rsa`,
    `id_dsa`, `id_ecdsa`, `id_ed25519`, and their `_sk` variants), files ending in
-   `.pem`, `.key`, or `.ppk`, anything inside `.aws/`, `.ssh/` or `.gnupg/`, Remote
-   MCP vault files (`credentials.vault.json`, `vault.key.dpapi.json`), and, by their
-   parent directory, GitHub CLI's `gh/hosts.yml`, Docker's `.docker/config.json`
-   and kubectl's `.kube/config`. They match any directory level and letter case.
-   Public keys such as `id_rsa.pub`, and files like `deploy/hosts.yml`, still sync.
+   `.pem`, `.key`, `.ppk`, `.p12`, `.pfx`, `.jks`, `.keystore` or `.kdbx`, tool
+   credential files (`.my.cnf`, `.s3cfg`, `.boto`, `.dockercfg`, `.terraformrc`,
+   `terraform.rc`, `.vault-token`), anything inside `.aws/`, `.ssh/` or `.gnupg/`,
+   Remote MCP vault files (`credentials.vault.json`, `vault.key.dpapi.json`), and,
+   by their parent directory, GitHub CLI's `gh/hosts.yml`, Docker's
+   `.docker/config.json` and kubectl's `.kube/config`. They match any directory
+   level and letter case. Public keys such as `id_rsa.pub`, and files like
+   `deploy/hosts.yml`, still sync.
+   Files whose **contents** are a private key are kept out too, whatever their
+   name: anything that starts (after an optional byte-order mark and whitespace)
+   with a PEM `-----BEGIN … PRIVATE KEY-----` header (OpenSSH, PKCS#1/#8, EC, DSA,
+   encrypted, PGP key blocks) or a PuTTY key header. Such a path is reported with
+   status `private_key` by path only, is never transferred in either direction
+   (even when the other side holds an ordinary file there), and
+   `remote_read_file` refuses it. A key header quoted inside other text does not
+   count.
 2. The local project's root `.gitignore`.
 3. The local project's root `.remoteignore`.
 4. Operator `project.exclude` patterns.
@@ -170,7 +182,9 @@ choose a narrow root or prefix if a remote container is much larger than the pro
 
 Pull also refuses to write Git internals and files that make agent or MCP hosts
 run commands (`.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`,
-`.claude/hooks/`, `.codex/config.toml`). When the remote contains such a path, the
+`.claude/hooks/`, `.codex/config.toml`, and the MCP server definitions of other
+hosts: `.vscode/mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`). When the
+remote contains such a path, the
 pull preview fails with `ACCESS_DENIED` naming the rule: add the path to the
 project's `exclude` list, or review the remote copy and apply it by hand. Pushing
 these files is unaffected.

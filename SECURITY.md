@@ -97,8 +97,9 @@ A write grant must not become an execution grant through files that run commands
 during ordinary use. File tools therefore refuse anything inside `.git` (for example
 `core.fsmonitor` in `.git/config` or `.git/hooks/*`, which run on `git status` or a
 commit), `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`,
-`.claude/hooks/`, and `.codex/config.toml`, compared case-insensitively after Unicode
-normalization. Other project files remain writable and can still run code when a
+`.claude/hooks/`, `.codex/config.toml`, and other hosts' MCP server definitions
+(`.vscode/mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`), compared
+case-insensitively after Unicode normalization. Other project files remain writable and can still run code when a
 developer runs the project's own scripts, builds, tests, or editor tasks.
 
 Synchronization additionally rejects local symlinks, multiple hard links, special
@@ -107,11 +108,15 @@ and file/parent-directory conflicts. Binary file bytes are preserved; previews
 remain UTF-8 only. Mandatory exclusions cover `.git`, `node_modules`, `.devsolux`,
 `.env`, `.env.*`, and application temporary files, plus common credential files
 (`.npmrc`, `.netrc`, `_netrc`, `.git-credentials`, SSH private keys, `*.pem`,
-`*.key`, `*.ppk`, `.aws/`, `.ssh/`, GitHub CLI's `hosts.yml`, `.docker/config.json`,
-`.kube/config`, and Remote MCP vault files), at any depth and including case variants.
-They are never pushed, pulled, listed, or previewed, even if an ignore file negates
-them. This is a backstop for common names, not secret scanning: a credential in
-another file name still syncs unless an exclusion covers it.
+`*.key`, `*.ppk`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `.my.cnf`,
+`.s3cfg`, `.boto`, `.dockercfg`, `.terraformrc`, `.vault-token`, `.aws/`, `.ssh/`,
+GitHub CLI's `hosts.yml`, `.docker/config.json`, `.kube/config`, and Remote MCP
+vault files), at any depth and including case variants. They are never pushed,
+pulled, listed, or previewed, even if an ignore file negates them. Files whose
+contents start with a private key (PEM or PuTTY armor) are also never transferred
+or previewed under any name; they are reported by path with status `private_key`.
+This is a backstop for common names and private keys, not secret scanning: a token
+or password in another file still syncs unless an exclusion covers it.
 Other exclusions come from the local root `.gitignore`, root `.remoteignore`, and
 operator project patterns. Nested `.gitignore` files are not parsed.
 
@@ -120,7 +125,10 @@ root: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.git-credentials`, GitHub C
 configuration directory (`~/.config/gh`, `GH_CONFIG_DIR`, `%APPDATA%\GitHub CLI`),
 Docker, Kubernetes, Google Cloud and Azure CLI configuration, the macOS keychain
 directory, Linux keyring directories, Windows credential/DPAPI directories, and any
-configured SFTP `privateKeyPath`. Pull refuses to write Git internals and the agent
+configured SFTP `privateKeyPath`. On macOS, whose volumes ignore letter case and
+Unicode normalization by default, these refusals compare paths the same way, so a
+credential folder created after startup as `~/.AWS` is refused like `~/.aws`. Pull
+refuses to write Git internals and the agent
 and MCP host configuration files listed above; such a remote file stops the preview
 until the operator excludes or reviews it.
 

@@ -18,6 +18,19 @@ export interface Snapshot {
   readonly files: Map<string, FileSnapshot>;
   readonly directories?: readonly string[];
   readonly revision?: string;
+  /** Paths whose contents are a private key: never compared, transferred or shown, whatever their name. */
+  readonly privateKeys?: readonly string[];
+}
+
+/**
+ * True when a file's contents start (after an optional UTF-8 byte-order mark and whitespace) with a private key:
+ * any PEM `-----BEGIN … PRIVATE KEY-----` armor (OpenSSH, PKCS#1/#8, EC, DSA, encrypted, PGP key blocks) or a PuTTY
+ * key file. Only the start counts, so documentation that quotes a key header inside other text still syncs.
+ */
+export function privateKeyContent(data: Buffer): boolean {
+  let start = data.subarray(0, 4096).toString('latin1');
+  if (start.startsWith('\u00ef\u00bb\u00bf')) start = start.slice(3);
+  return /^\s*(?:-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:)/u.test(start);
 }
 
 export function sha256(bytes: Buffer | string): string {
@@ -31,15 +44,17 @@ function contains(root: string, candidate: string): boolean {
 
 /**
  * Credential files sync never transfers in either direction or previews, whatever ignore files or negations say:
- * package-registry and HTTP credentials, Git's credential store, SSH private keys, PEM/key files, AWS/SSH/GnuPG
- * directories, database and PyPI passwords, Remote MCP's own vault files, and (by parent directory, since the names
- * alone are common) GitHub CLI's hosts.yml, Docker's config.json and kubectl's config.
+ * package-registry and HTTP credentials, Git's credential store, SSH private keys, PEM/key files, PKCS#12, Java and
+ * KeePass key stores, AWS/SSH/GnuPG directories, database, PyPI, s3cmd/boto, Terraform and Vault tokens, Remote MCP's
+ * own vault files, and (by parent directory, since the names alone are common) GitHub CLI's hosts.yml, Docker's
+ * config.json and kubectl's config. Files whose contents are a private key are excluded by content as well.
  */
 const SECRET_NAMES = new Set([
   '.npmrc', '.netrc', '_netrc', '.git-credentials', '.aws', '.ssh', '.gnupg', '.pgpass', '.pypirc',
+  '.my.cnf', '.s3cfg', '.boto', '.dockercfg', '.terraformrc', 'terraform.rc', '.vault-token',
   'credentials.vault.json', 'vault.key.dpapi.json',
 ]);
-const SECRET_PATTERN = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|\.(?:pem|key|ppk)$/u;
+const SECRET_PATTERN = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|\.(?:pem|key|ppk|p12|pfx|jks|keystore|kdbx)$/u;
 const SECRET_IN_DIRECTORY: ReadonlyMap<string, string> = new Map([['gh', 'hosts.yml'], ['.docker', 'config.json'], ['.kube', 'config']]);
 
 /** A shared filter makes local and remote comparisons use the same project boundary. */
@@ -149,6 +164,7 @@ export class LocalWorkspace {
     await this.assertRoot();
     const files = new Map<string, FileSnapshot>();
     const directories: string[] = [];
+    const privateKeys: string[] = [];
     const portableNames = new Set<string>();
     const pending = [''];
     let bytes = 0;
@@ -184,12 +200,13 @@ export class LocalWorkspace {
           const content = await this.read(relative, signal);
           bytes += content.data.length;
           if (bytes > this.limits.maxTotalBytes) throw new RemoteError('LIMIT_EXCEEDED', 'The local project exceeds maxSyncBytes.');
-          files.set(relative, { hash: content.hash, size: content.data.length });
+          if (privateKeyContent(content.data)) privateKeys.push(relative);
+          else files.set(relative, { hash: content.hash, size: content.data.length });
         } else throw new RemoteError('NOT_SUPPORTED', 'Special local files cannot be synchronized. Exclude them with .remoteignore.');
       }
       pending.push(...children.reverse());
     }
-    return { files, directories };
+    return { files, directories, privateKeys };
   }
 
   async assertWritable(relative: string): Promise<void> {

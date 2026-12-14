@@ -8,7 +8,7 @@ import { PathPolicy } from '../src/path-policy.js';
 import { validateRemotePath } from '../src/remote/paths.js';
 import type { RemoteLimits } from '../src/remote/types.js';
 import { assertPortableTree } from '../src/sync.js';
-import { LocalWorkspace, ProjectFilter, sha256 } from '../src/workspace.js';
+import { LocalWorkspace, privateKeyContent, ProjectFilter, sha256 } from '../src/workspace.js';
 
 const limits: RemoteLimits = { maxFiles: 32, maxFileBytes: 262_144, maxTotalBytes: 524_288, timeoutMs: 1000 };
 const includeAll = () => new ProjectFilter([], '', '');
@@ -70,6 +70,32 @@ test('common credential files are mandatory exclusions in any directory and lett
   for (const name of ['id_rsa.pub', 'keys/id_ed25519.pub', 'keyboard.ts', 'docs/pem-format.md', 'monkey.txt', 'npmrc.md', 'aws/notes.txt']) {
     assert.equal(filter.excludes(name), false, name);
   }
+});
+
+test('key stores and tool credential files are mandatory exclusions too', () => {
+  const filter = new ProjectFilter(['!**/*'], '', '');
+  for (const name of [
+    'certs/client.p12', 'win/site.PFX', 'android/release.jks', 'android/debug.keystore', 'vault/passwords.kdbx',
+    '.my.cnf', '.s3cfg', '.boto', '.dockercfg', '.terraformrc', 'ops/terraform.rc', '.vault-token',
+  ]) assert.equal(filter.excludes(name), true, name);
+  for (const name of ['docs/p12-format.md', 'keystore.md', 'my.cnf.example', 'terraform.tfvars.example', 'vault-token.md']) {
+    assert.equal(filter.excludes(name), false, name);
+  }
+});
+
+test('private keys are recognized by their contents, not by quoted headers', () => {
+  const pem = (label: string) => Buffer.from(`-----BEGIN ${label}-----\nMIIBfixture\n-----END ${label}-----\n`);
+  for (const label of ['OPENSSH PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'DSA PRIVATE KEY', 'PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
+    assert.equal(privateKeyContent(pem(label)), true, label);
+  }
+  assert.equal(privateKeyContent(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('\r\n  '), pem('OPENSSH PRIVATE KEY')])), true, 'BOM and leading whitespace');
+  assert.equal(privateKeyContent(Buffer.from('PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n')), true, 'PuTTY');
+  for (const [name, data] of [
+    ['public key', Buffer.from('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfixture deploy@host\n')],
+    ['PEM public key', pem('PUBLIC KEY')], ['certificate', pem('CERTIFICATE')],
+    ['quoted in docs', Buffer.from('Paste the key:\n\n```\n-----BEGIN OPENSSH PRIVATE KEY-----\n```\n')],
+    ['empty', Buffer.alloc(0)], ['binary', Buffer.from([0, 1, 2, 255])],
+  ] as const) assert.equal(privateKeyContent(data), false, name);
 });
 
 test('gitignore, remoteignore and operator exclusions have deterministic precedence', () => {

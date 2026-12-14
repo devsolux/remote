@@ -1,5 +1,28 @@
 # Verification record
 
+## Unreleased: bughunter Node.js white-box review (2026-12-14)
+
+The bughunter `hunt-nodejs` classes were applied to the source as a white-box review
+(the skill targets live web services; nothing was sent to any network target). On
+macOS 27.2.1 ARM64 with Node 24.24.0:
+
+| Class | What was checked | Result |
+| --- | --- | --- |
+| Prototype pollution | Every string-keyed store (config, vault, baseline, snapshots, plans, helper environments) | `Map` or null-prototype objects throughout; `JSON.parse` output is only copied by spread or `Object.fromEntries`. No finding |
+| Code and template injection | `eval`, `new Function`, `vm`, dynamic `require`/`import`, template engines | None in `src/`. No finding |
+| Command injection | Every `spawn`/`execFile` | All use `shell: false` and argument arrays; the process tool needs `allowExec`. No finding |
+| `/proc/self/environ` and device reads | File reads with a root covering `/proc` or `/dev` | Only regular files are read, and a byte count different from the reported size (0 for `/proc` files) is refused. No finding |
+| FTP passive-mode redirection | basic-ftp 6.2.6 PASV handling | `allowSeparateTransferHost: false`, so the data connection must go to the control host. No finding |
+| Path case on macOS | `realpath` folds `~/.SSH` to the stored `~/.ssh` | A folder created after startup with other case (`~/.AWS`) was readable: **fixed** |
+| Secrets in sync | Mandatory exclusions | Private keys under other names, key stores and several tool credential files synced: **fixed** |
+| Command-control files | Pull and file-tool write refusals | `.vscode/mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json` were writable: **fixed** |
+
+| Check | Observed result |
+| --- | --- |
+| New tests | `workspace.test.ts` (names, content detection incl. BOM, PuTTY and PGP, and non-keys such as public keys, certificates and quoted headers), `sync.test.ts` (keys on one or both sides reported as `private_key`, never transferred, absent from the baseline, refused by `remote_read_file`, no key bytes in the plan), `files.test.ts` (new MCP definition paths in any case; macOS case and NFD folding as a pure check on every OS and as a real `.AWS` folder on macOS) |
+| `make ci` and `make security` | Both exit 0: **219 tests: 211 passed, 0 failed, 8 skipped** (the same 8 platform cases); `SOURCE-MANIFEST.json` current |
+| Mutation checks | Disabling content detection (2 failures), removing the new names (1) or extensions (1), the `remote_read_file` refusal (1), the MCP definition rule (1) or the macOS folding (1) each failed tests. A redundant step that dropped key paths from both snapshots changed no outcome, so it was removed instead of kept untested |
+
 ## Unreleased: README deployment examples, public key refusal (2026-12-14)
 
 The README's two deployment examples (GitHub branch deployer with SFTP, GitHub
