@@ -63,8 +63,11 @@ test('gh discovery: absent, restricted desktop PATH, relative entries, configure
   const bin = path.join(dir, 'bin');
   await mkdir(bin);
   const gh = await fakeGhScript(bin, '');
-  // A desktop MCP host often starts servers with PATH=/usr/bin:/bin; well-known install directories are still searched.
-  assert.deepEqual(await locateGithubCli({ untrustedDirectories: [], env: { PATH: '/usr/bin:/bin' }, searchDirectories: [bin] }), { state: 'found', executable: gh, source: 'search' });
+  // A desktop MCP host often starts servers with a minimal PATH (such as /usr/bin:/bin) that has no gh; well-known
+  // install directories are still searched. An empty directory stands in for it: CI images ship gh in /usr/bin.
+  const restricted = path.join(dir, 'restricted-path');
+  await mkdir(restricted);
+  assert.deepEqual(await locateGithubCli({ untrustedDirectories: [], env: { PATH: restricted }, searchDirectories: [bin] }), { state: 'found', executable: gh, source: 'search' });
   // Relative PATH entries (including the empty one that means ".") are never searched.
   const previous = process.cwd();
   process.chdir(dir);

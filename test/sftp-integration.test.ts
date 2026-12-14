@@ -227,20 +227,25 @@ test('standalone distributed bundle rejects an incorrect real SSH host pin befor
 const limits: RemoteLimits = { maxFiles: 50, maxFileBytes: 1_048_576, maxTotalBytes: 4_194_304, timeoutMs: 10_000 };
 
 /** A real SSH agent wire protocol server holding one key, signing exactly what the SSH client asks. */
-async function startAgent(t: TestContext, directory: string, privateKey: string) {
+async function startAgent(t: TestContext, socketPath: string, privateKey: string) {
   const key = ssh2.utils.parseKey(privateKey);
   if (key instanceof Error || Array.isArray(key)) throw new Error('fixture key');
   let signatures = 0;
-  const socketPath = path.join(directory, 'agent.sock');
+  const sockets = new Set<net.Socket>();
   const server = net.createServer(socket => {
+    sockets.add(socket); socket.once('close', () => sockets.delete(socket));
     const protocol = new ssh2.AgentProtocol(false);
     protocol.on('identities', request => protocol.getIdentitiesReply(request, [key]));
     protocol.on('sign', (request, _publicKey, data) => { signatures++; protocol.signReply(request, key.sign(data)); });
     socket.pipe(protocol).pipe(socket);
     socket.on('error', () => undefined);
   });
-  await new Promise<void>(resolve => server.listen(socketPath, resolve));
-  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  // A listen failure (such as a socket path over the OS limit) must fail the test, never leave it waiting.
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => { server.removeListener('error', reject); resolve(); });
+  });
+  t.after(() => new Promise<void>(resolve => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }));
   return { socketPath, get signatures() { return signatures; } };
 }
 
@@ -252,25 +257,31 @@ test('real SSH handshakes: agent, password, wrong identity and host-key mismatch
   t.after(async () => { await provider.close(); await rm(base, { recursive: true, force: true }); });
   const target: SFTPDefinition = { type: 'sftp', host: provider.host, port: provider.port, root: '/project', hostKeySha256: provider.hostKeySha256 };
 
-  const agent = await startAgent(t, base, provider.clientPrivateKey);
+  // Unix socket paths are limited to about 104 bytes, so both agents listen directly in the short temporary directory.
+  t.diagnostic('agent authentication');
+  const agent = await startAgent(t, path.join(base, 'agent.sock'), provider.clientPrivateKey);
   const viaAgent = await connectSftp({ ...target, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: agent.socketPath } });
   assert.deepEqual(await viaAgent.list(), { files: [], directories: [] });
   await viaAgent.close();
   assert.equal(agent.signatures, 1, 'The agent signed the authentication request; no key left the agent');
   assert.deepEqual(provider.accepted, ['publickey']);
 
+  t.diagnostic('password authentication');
   const viaPassword = await connectSftp({ ...target, credential: 'saved' }, { type: 'sftp', username: provider.username, password: provider.password }, limits);
   await viaPassword.close();
   assert.deepEqual(provider.accepted, ['publickey', 'password']);
 
   // An agent holding a different key: rejected as an access error, and no password is tried instead.
-  const stranger = await startAgent(t, await mkdtemp(path.join(base, 'other-')), generateEd25519().private);
+  t.diagnostic('agent with a different identity');
+  const stranger = await startAgent(t, path.join(base, 'stranger.sock'), generateEd25519().private);
   await assert.rejects(connectSftp({ ...target, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: stranger.socketPath } }),
     (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && /SSH agent/.test(error.message));
+  t.diagnostic('wrong password');
   await assert.rejects(connectSftp({ ...target, credential: 'saved' }, { type: 'sftp', username: provider.username, password: 'wrong-fixture-password' }, limits),
     (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && !error.message.includes('wrong-fixture-password'));
   assert.deepEqual(provider.accepted, ['publickey', 'password'], 'failed attempts authenticated nothing');
 
+  t.diagnostic('host-key mismatch');
   const before = provider.counts.authentications;
   const wrongPin = `SHA256:${randomBytes(32).toString('base64').replace(/=$/u, '')}`;
   await assert.rejects(connectSftp({ ...target, hostKeySha256: wrongPin, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: agent.socketPath } }),
