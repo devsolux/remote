@@ -1,0 +1,26 @@
+# gitleaks configuration for `make security` and the pre-commit hook.
+# The default rules stay on. Each allowlist below names one rule and the exact files
+# whose matches were reviewed and are not credentials; any other rule still applies
+# to those files, and every rule applies everywhere else.
+
+title = "Remote MCP"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SOURCE-MANIFEST.json maps file names to SHA-256 digests; names such as github-api.ts make the digests look like keys"
+targetRules = ["generic-api-key"]
+paths = ['''^SOURCE-MANIFEST\.json$''']
+
+[[allowlists]]
+description = """PEM armor that is not a credential: key-format detection literals in sftp.ts; \
+ssh2's PEM parsing patterns and its public Ed25519 capability-probe key in the generated bundle \
+(plugin/dist/remote.mjs, dist/remote.mjs before 2.1.0); the documented throwaway TLS key of the \
+loopback FTPS test fixture"""
+targetRules = ["private-key"]
+paths = [
+  '''^src/remote/sftp\.ts$''',
+  '''^(plugin/)?dist/remote\.mjs$''',
+  '''^test/helpers/ftp-server\.ts$''',
+]

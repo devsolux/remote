@@ -1,5 +1,34 @@
 # Verification record
 
+## Unreleased: local-first verification (2026-12-14)
+
+The GitHub Actions CI workflow was removed; all checks now run locally. On macOS
+27.2.1 ARM64 (Apple M4) with Node 24.24.0, gitleaks 8.30.1, trivy 0.77.0 and
+pre-commit 4.7.0:
+
+| Check | Observed result |
+| --- | --- |
+| `make ci` | Exit 0: **204 tests: 197 passed, 0 failed, 7 skipped**, bundle and licenses match a fresh build, 8 host package files and the lockfile root match `package.json`, 22 tool schemas, `SOURCE-MANIFEST.json` current (111 files) |
+| `make security` | Exit 0. gitleaks over all commits: **no leaks found**. trivy: 0 vulnerabilities in `package-lock.json` (dev dependencies included, since they are bundled) and `probe/package-lock.json`, 0 secrets, 0 misconfigurations. No workflows remain for actionlint or zizmor |
+| `make audit` | npm audit: 0 vulnerabilities |
+| `make hooks` | pre-commit installed `.git/hooks/pre-commit` and `.git/hooks/pre-push` |
+
+**Scan triage.** Without exceptions, gitleaks reported 13 findings in history and
+trivy reported 1. Each was reviewed:
+
+| Finding | What it is |
+| --- | --- |
+| `generic-api-key` in `SOURCE-MANIFEST.json` | SHA-256 digests next to file names such as `github-api.ts` |
+| `private-key` in `src/remote/sftp.ts` | PEM armor string literals used to detect encrypted key formats |
+| `private-key` in the bundle (`plugin/dist/remote.mjs`, earlier `dist/remote.mjs`) | ssh2's PEM parsing regular expressions and the Ed25519 key that ssh2 1.17.0 signs one byte with to detect `crypto.sign` support. After evaluating both literals, the key body equals the one in `node_modules/ssh2/lib/protocol/constants.js` and is the bundle's only `BEGIN PRIVATE KEY` |
+| `private-key` in `test/helpers/ftp-server.ts` | The documented throwaway TLS key of the loopback FTPS fixture |
+
+`.gitleaks.toml` and `.trivyignore.yaml` allow exactly these, each for one rule in
+the named files. A GitHub-token-shaped string placed in the allowlisted
+`src/remote/sftp.ts` of a scratch repository was still reported, so the exceptions
+do not disable other rules. The trivy vulnerability database was downloaded by
+trivy itself on first use.
+
 ## 2.1.0: plugin moved into `plugin/` (2026-12-14)
 
 On macOS 27.2.1 ARM64 with Node 24.24.0, after the host manifests, the bundle and

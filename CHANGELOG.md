@@ -2,10 +2,17 @@
 
 ## Unreleased
 
-- CI runs only when started by hand (`workflow_dispatch`), on one runner by
-  default: `gh workflow run ci.yml -f platform=all` checks Ubuntu, macOS and
-  Windows. Pushes and pull requests no longer start runs, and a new run cancels a
-  still-running one for the same branch and platform.
+- Verification is local-first and GitHub Actions bills nothing: the CI workflow is
+  removed. `make ci` is the full offline gate (`make publish-check` is now an
+  alias), `make security` runs gitleaks over the git history and trivy on both
+  lockfiles (bundled dev dependencies included), secrets and configuration, and
+  `make audit` runs npm audit.
+  - `make hooks` installs pre-commit hooks from `.pre-commit-config.yaml`. Commits
+    get a staged-change gitleaks scan and a type check; pushes get `make ci` and
+    `make security`.
+  - `.gitleaks.toml` and `.trivyignore.yaml` hold the reviewed exceptions, one
+    rule per named file: source-manifest digests, PEM detection literals, ssh2's
+    public probe key in the bundle, and the FTPS test fixture's throwaway key.
 
 ## 2.1.0 — 2026-12-14
 

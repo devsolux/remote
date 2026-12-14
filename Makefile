@@ -19,7 +19,7 @@ SKILLS_DB ?= .build/remote-plugin-$(VERSION).zip
 PROBE_DIR := probe
 
 .PHONY: help setup setup-probe lock-probe doctor refresh-releases sign-releases setup-confined check lint test test-sdk run-audit preflight build verify-build publish-check dist package source release clean host-validate install-claude install-codex install-claude-local install-codex-local \
-	typecheck build-check validate schemas manifest pack-release check-config version deps-audit ci
+	typecheck build-check validate schemas manifest pack-release check-config version deps-audit ci security audit hooks
 
 help: ## Show maintenance targets; no tools installed or started
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-23s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -81,10 +81,7 @@ verify-build: ## Read-only drift check of generated host manifests, JSON schemas
 	$(NODE) scripts/schemas.mjs --check
 	$(NPM) run manifest:check
 
-publish-check: ## Offline gate before any push: source checks, generated files and a current SOURCE-MANIFEST.json
-	$(NPM) run check >/dev/null
-	$(NPM) run packages:check >/dev/null
-	$(NPM) run manifest:check >/dev/null
+publish-check: ci ## Alias for make ci, the offline gate before any push
 
 dist: build ## Build and validate the client plugin ZIP and SHA-256 checksum in .build/
 	$(NODE) scripts/archive.mjs plugin
@@ -156,9 +153,27 @@ version: ## Print the package version and the bundled runtime version
 deps-audit: ## Explicit network step: npm audit of the locked dependency tree (the bundle ships every runtime dependency)
 	$(NPM) audit --audit-level=moderate
 
-ci: ## Run the full local checks, then pack the source archive
-	$(MAKE) check
-	$(MAKE) pack-release
+# Verification runs locally: GitHub Actions runs no CI for this repository. The pre-push hook (make hooks)
+# runs make ci and make security.
+ci: ## Offline gate before any push: types, all tests, bundle reproducibility, plugin metadata, schemas and SOURCE-MANIFEST.json
+	$(NPM) run check
+	$(NPM) run packages:check
+	$(NPM) run manifest:check
+
+TRIVY_SKIP := node_modules,probe/node_modules,.build,.test-build,artifacts,coverage
+security: ## Local security scans: gitleaks over git history; trivy on both lockfiles (bundled dev dependencies included), secrets and config (downloads its database); actionlint and zizmor on any workflows
+	@for tool in gitleaks trivy; do command -v $$tool >/dev/null 2>&1 || { echo "error: $$tool is required for make security (brew install $$tool)" >&2; exit 1; }; done
+	gitleaks git --config .gitleaks.toml --redact --no-banner --verbose .
+	trivy fs --scanners vuln,secret,misconfig --include-dev-deps --ignorefile .trivyignore.yaml --skip-dirs $(TRIVY_SKIP) --exit-code 1 --quiet .
+	@if ls .github/workflows/*.yml .github/workflows/*.yaml >/dev/null 2>&1; then \
+		actionlint && zizmor --offline .github/workflows; \
+	else echo "No GitHub workflows to lint."; fi
+
+audit: deps-audit ## Explicit network step: npm audit of the locked dependency tree (alias for make deps-audit)
+
+hooks: ## Explicit local change: install the git hooks from .pre-commit-config.yaml (pre-commit: gitleaks, typecheck; pre-push: make ci, make security)
+	@command -v pre-commit >/dev/null 2>&1 || { echo "error: pre-commit is required (brew install pre-commit)" >&2; exit 1; }
+	pre-commit install
 
 # -----------------------------------------------------------------------------
 # GitHub — CLI auth, local repo init, gh repo create, push (override as needed)

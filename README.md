@@ -1,6 +1,5 @@
 # Remote MCP
 
-[![CI](https://github.com/devsolux/remote/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/devsolux/remote/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/devsolux/remote)](https://github.com/devsolux/remote/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js 24+](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -376,7 +375,10 @@ make setup          # install the pinned toolchain (network)
 make check          # types, all tests, bundle reproducibility, manifests, schemas
 make build          # rebuild plugin/ (runtime and manifests), schemas and SOURCE-MANIFEST.json
 make dist           # client plugin ZIP and SHA-256 checksum in .build/
-make publish-check  # gate before every push
+make ci             # gate before every push: check plus generated-file drift
+make security       # gitleaks over git history; trivy on lockfiles, secrets, config
+make audit          # npm audit of the locked dependency tree (network)
+make hooks          # install the pre-commit and pre-push git hooks
 ```
 
 `make help` lists every target. The tests cover strict TypeScript, the file,
@@ -389,10 +391,11 @@ so hosts can install from GitHub; rebuild it with `make build` and commit it wit
 the source change that produced it. It never holds a `package.json` or lockfile,
 so hosts install no npm packages.
 
-CI runs only when started by hand, from the Actions tab or with
-`gh workflow run ci.yml -f platform=all`. `platform` is `ubuntu-latest` (the
-default), `macos-latest`, `windows-latest` or `all`. Each run does the full check
-and fails when a fresh build differs from the committed files. Coding agents follow
+All verification runs locally; the repository has no GitHub Actions workflows.
+After `make hooks` (needs `pre-commit`, `gitleaks` and `trivy`), every commit scans
+the staged changes with gitleaks and type-checks, and every push runs `make ci` and
+`make security`. The scan exceptions in `.gitleaks.toml` and `.trivyignore.yaml` are
+limited to reviewed files and one rule each. Coding agents follow
 [AGENTS.md](AGENTS.md); maintainers follow the [release procedure](docs/releasing.md).
 
 ## Documentation

@@ -23,10 +23,15 @@ changing behavior.
   `.test-build/`.
 - Never force-push, rewrite published history, or delete branches or tags.
 - Commit, push, tag and publish releases only when the maintainer asks.
-  Run `make publish-check` before any push.
-- CI (`.github/workflows/ci.yml`) runs only when started by hand; pushes and pull
-  requests start nothing. Start a run (`gh workflow run ci.yml -f platform=...`)
-  only when the maintainer asks, on the fewest runners that answer the question.
+  Run `make ci` before any push.
+- Verification is local: there is no GitHub Actions CI. Run `make ci` and
+  `make security` before any push; the pre-push hook from `make hooks` runs both.
+  Never add workflows triggered by `push`, `pull_request`, `schedule` or
+  Dependabot. GitHub Actions is only for publishing releases, triggered by a
+  `v*` tag or `workflow_dispatch`, with actions pinned to full commit SHAs.
+- Never widen `.gitleaks.toml` or `.trivyignore.yaml` to silence a finding.
+  Review it first; add an exception only for one rule in a named file, with
+  the reason.
 
 ## Commands
 
@@ -35,10 +40,12 @@ changing behavior.
 | Install the pinned toolchain (network) | `make setup` |
 | Full gate: types, all tests, bundle reproducibility, manifests, schemas | `make check` |
 | Rebuild the bundle and regenerate host manifests, tool schemas and `SOURCE-MANIFEST.json` | `make build` |
-| Gate before a push (check plus generated-file and manifest drift) | `make publish-check` |
+| Gate before a push (check plus generated-file and manifest drift; `make publish-check` is an alias) | `make ci` |
+| Secret, dependency and config scans (gitleaks, trivy; trivy downloads its database) | `make security` |
+| Install the pre-commit and pre-push git hooks | `make hooks` |
 | Client plugin ZIP and SHA-256 in `.build/` | `make dist` |
 | One test file | `npm run build && npx tsc -p tsconfig.test.json && node --test .test-build/test/NAME.test.js` |
-| Dependency audit (network) | `make deps-audit` |
+| Dependency audit (network) | `make audit` |
 
 ## Generated files
 
@@ -53,8 +60,8 @@ current.
 
 `plugin/` is the installable plugin and is committed, so hosts can install straight
 from `https://github.com/devsolux/remote`. Commit the rebuilt `plugin/` in the same
-commit as the source change that produced it; `make publish-check` and the CI
-workflow fail when the committed files differ from a fresh build. Never add a `package.json`, lockfile or other file to
+commit as the source change that produced it; `make ci` fails when the committed
+files differ from a fresh build. Never add a `package.json`, lockfile or other file to
 `plugin/`: hosts copy that directory into every installation, and Claude Code
 installs npm packages for a plugin root with a `package.json` and a lockfile.
 `scripts/validate-packaging.mjs` enforces the allowlist.

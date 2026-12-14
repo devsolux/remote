@@ -1,0 +1,36 @@
+# Local git gates. GitHub Actions runs no CI for this repository: these hooks and the make
+# targets they call are the checks. Install once per clone with `make hooks`; it needs
+# pre-commit, gitleaks and trivy (brew install pre-commit gitleaks trivy).
+# Every hook is a local command, so pre-commit downloads no third-party hook code.
+default_install_hook_types: [pre-commit, pre-push]
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner --verbose
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: typecheck
+        name: typecheck (source and tests)
+        entry: npm run --silent typecheck
+        language: system
+        pass_filenames: false
+        files: \.(ts|mts|cts|json)$
+        stages: [pre-commit]
+      - id: ci
+        name: make ci (types, all tests, reproducible build, generated files)
+        entry: make ci
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: security
+        name: make security (gitleaks history, trivy)
+        entry: make security
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

@@ -1,0 +1,8 @@
+# trivy exceptions for `make security` (passed with --ignorefile). Keep each one narrow and explained.
+secrets:
+  - id: private-key
+    paths:
+      - "plugin/dist/remote.mjs"
+    statement: >-
+      ssh2 1.17.0 (lib/protocol/constants.js) embeds a public Ed25519 test key that it signs one byte
+      with to detect crypto.sign support. The bundle carries it verbatim; it protects nothing.

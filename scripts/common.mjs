@@ -47,7 +47,7 @@ const BUNDLE_FILES = [BUNDLE, LICENSES];
 
 /** Complete source release: never private profiles, credentials, baselines, dependency trees, logs or caches. */
 export const RELEASE_ENTRIES = [
-  ...HOST_FILES, '.gitattributes', '.gitignore', '.npmrc',
+  ...HOST_FILES, '.gitattributes', '.gitignore', '.npmrc', '.gitleaks.toml', '.trivyignore.yaml', '.pre-commit-config.yaml',
   'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.test.json',
   'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'AGENTS.md', 'CLAUDE.md', 'Makefile', 'remote.sh', 'SOURCE-MANIFEST.json',
   'probe/package.json', 'probe/package-lock.json', 'probe/sdk-client.mjs',
