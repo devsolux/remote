@@ -1,11 +1,15 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { checkCancelled, RemoteError, errorCode } from './errors.js';
 import type { Credential } from './remote/types.js';
+import { CredentialStoreError, defaultKeyProtector, PRODUCTION_BACKENDS, type KeyProtector, type ProtectorStatus } from './secure-store.js';
+
+/** Names inside a Remote MCP home that are private storage, never a configuration file. */
+export const RESERVED_PRIVATE_NAMES: readonly string[] = Object.freeze(['credentials.vault.json', 'vault.key.dpapi.json', 'state', '.profile.lock']);
 
 export interface ProfilePathOptions {
   readonly dataDirectory?: string;
@@ -35,7 +39,7 @@ export function resolveProfilePaths(env: NodeJS.ProcessEnv = process.env, option
   const explicit = options.configPath ?? env.REMOTE_MCP_CONFIG;
   const requestedHome = options.dataDirectory ?? env.REMOTE_MCP_HOME;
   const configFile = explicit === undefined ? undefined : absolutePath(explicit, 'The configuration file path');
-  if (configFile !== undefined && ['credentials.json', 'state', '.profile.lock'].includes(path.basename(configFile).toLowerCase())) {
+  if (configFile !== undefined && RESERVED_PRIVATE_NAMES.includes(path.basename(configFile).toLowerCase())) {
     throw new RemoteError('INVALID_CONFIG', 'The configuration filename must not use a reserved private storage name.');
   }
   const dataDirectory = absolutePath(requestedHome ?? (configFile === undefined
@@ -101,6 +105,18 @@ try {
     if ($parent -eq $cursor) { break }
     $cursor = $parent
   }
+  if ($request.action -eq 'ssh-key') {
+    # OpenSSH for Windows: the key belongs to this user, SYSTEM or Administrators, and only they are granted access.
+    if (-not [IO.File]::Exists($target)) { throw 'file' }
+    $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+    $keyAcl = [IO.File]::GetAccessControl($target)
+    if ($trusted -notcontains $keyAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw 'owner' }
+    foreach ($rule in $keyAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and $trusted -notcontains $rule.IdentityReference.Value) { throw 'principal' }
+    }
+    [Console]::Out.Write('ok')
+    exit 0
+  }
   $directory = [IO.Directory]::Exists($target)
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
   $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
@@ -135,7 +151,7 @@ try {
 } catch { exit 1 }
 `;
 
-async function windowsAcl(target: string, action: 'protect' | 'verify'): Promise<void> {
+async function windowsAcl(target: string, action: 'protect' | 'verify' | 'ssh-key'): Promise<void> {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   if (!path.win32.isAbsolute(systemRoot) || systemRoot.startsWith('\\\\') || systemRoot.includes('\0')) {
     throw new RemoteError('ACCESS_DENIED', 'A trusted Windows system directory is required to verify private storage ACLs.');
@@ -147,13 +163,19 @@ async function windowsAcl(target: string, action: 'protect' | 'verify'): Promise
       windowsHide: true, timeout: 10_000, maxBuffer: 4096,
       env: { SystemRoot: systemRoot, WINDIR: systemRoot, PSModulePath: path.win32.join(powershellDirectory, 'Modules') },
     }, (error, stdout) => {
-      if (error || stdout.trim() !== 'ok') reject(new RemoteError('ACCESS_DENIED', 'Private storage requires a protected Windows ACL owned by this user, granting access only to this user and SYSTEM.'));
-      else resolve();
+      if (error || stdout.trim() !== 'ok') {
+        reject(new RemoteError('ACCESS_DENIED', action === 'ssh-key'
+          ? 'The SSH private key file must be owned by you, SYSTEM or Administrators and grant access to no one else, as OpenSSH for Windows requires. Fix it with icacls or recreate the key with ssh-keygen.'
+          : 'Private storage requires a protected Windows ACL owned by this user, granting access only to this user and SYSTEM.'));
+      } else resolve();
     });
     child.stdin?.on('error', () => { /* The bounded child completion reports failure. */ });
     child.stdin?.end(JSON.stringify({ path: target, action }));
   });
 }
+
+/** Applies OpenSSH for Windows' private-key ACL rule through the same fixed PowerShell script. */
+export async function verifyWindowsKeyFile(target: string): Promise<void> { await windowsAcl(target, 'ssh-key'); }
 
 function assertPrivateInfo(info: Stats, directory: boolean): void {
   if (info.isSymbolicLink() || (directory ? !info.isDirectory() : !info.isFile()) || (!directory && info.nlink !== 1)) {
@@ -368,7 +390,7 @@ export function validateCredential(value: unknown): Credential {
   const data = objectValue(value);
   const allowed: Readonly<Record<Credential['type'], readonly string[]>> = {
     ftp: ['type', 'username', 'password'], sftp: ['type', 'username', 'password', 'privateKey', 'passphrase'],
-    s3: ['type', 'accessKeyId', 'secretAccessKey', 'sessionToken'], github: ['type', 'token'],
+    s3: ['type', 'accessKeyId', 'secretAccessKey', 'sessionToken', 'expiration'], github: ['type', 'token'],
   };
   if (typeof data.type !== 'string' || !Object.hasOwn(allowed, data.type)) throw new RemoteError('INVALID_CONFIG', 'Credential type must be ftp, sftp, s3 or github.');
   const type = data.type as Credential['type'];
@@ -392,12 +414,24 @@ export function validateCredential(value: unknown): Credential {
         ...(data.passphrase === undefined ? {} : { passphrase: data.passphrase as string }),
       });
     }
-    case 's3':
+    case 's3': {
       secretText(data.accessKeyId, 1024); secretText(data.secretAccessKey, 65_536);
       if (data.sessionToken !== undefined) secretText(data.sessionToken, 65_536);
+      let expiration: string | undefined;
+      if (data.expiration !== undefined) {
+        // Temporary credentials expire; recording when lets Remote MCP refuse them before contacting S3.
+        if (typeof data.expiration !== 'string' || data.expiration.length > 64 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(data.expiration)
+          || !Number.isFinite(Date.parse(data.expiration))) {
+          throw new RemoteError('INVALID_CONFIG', 'The S3 credential expiration must be an ISO 8601 timestamp with a time zone.');
+        }
+        if (data.sessionToken === undefined) throw new RemoteError('INVALID_CONFIG', 'An S3 credential expiration applies only to temporary credentials with a sessionToken.');
+        expiration = new Date(Date.parse(data.expiration)).toISOString();
+      }
       return Object.freeze({ type, accessKeyId: data.accessKeyId, secretAccessKey: data.secretAccessKey,
         ...(data.sessionToken === undefined ? {} : { sessionToken: data.sessionToken as string }),
+        ...(expiration === undefined ? {} : { expiration }),
       });
+    }
     case 'github':
       secretText(data.token, 8192);
       if (/[\s\u0000-\u001f\u007f]/u.test(data.token)) throw new RemoteError('INVALID_CONFIG', 'GitHub tokens must not contain whitespace or control characters.');
@@ -405,62 +439,253 @@ export function validateCredential(value: unknown): Credential {
   }
 }
 
-export interface CredentialMetadata { readonly name: string; readonly type: Credential['type']; }
+export interface CredentialMetadata { readonly name: string; readonly type: Credential['type']; readonly updatedAt?: string }
 
-/** Separate secret store, intentionally unavailable through any MCP tool. */
+export interface CredentialStoreStatus {
+  readonly backend: ProtectorStatus;
+  readonly vault: 'absent' | 'present' | 'invalid';
+  readonly credential_count: number;
+  readonly vault_key: 'not_created' | 'available' | 'missing' | 'locked' | 'unavailable' | 'invalid';
+  readonly detail?: string;
+}
+
+const VAULT_FILE = 'credentials.vault.json';
+const VAULT_FORMAT = 'devsolux.remote.credentials';
+const VAULT_MAX_BYTES = 8_388_608;
+const MAX_CREDENTIALS = 128;
+
+interface VaultEntry {
+  readonly type: Credential['type'];
+  readonly updatedAt: string;
+  readonly nonce: string;
+  readonly ciphertext: string;
+  readonly tag: string;
+}
+
+interface Vault {
+  readonly format: typeof VAULT_FORMAT;
+  readonly version: 1;
+  readonly homeId: string;
+  readonly backend: string;
+  readonly keyCheck: string;
+  readonly credentials: Readonly<Record<string, VaultEntry>>;
+}
+
+const base64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+
+function base64Field(value: unknown, maximum: number, exact?: number): Buffer {
+  if (typeof value !== 'string' || value.length > maximum || !base64Pattern.test(value)) throw new CredentialStoreError('INVALID_CONFIG', 'The credential vault is malformed. Restore it from a private backup or add the credentials again.', 'invalid');
+  const bytes = Buffer.from(value, 'base64');
+  if (exact !== undefined && bytes.length !== exact) throw new CredentialStoreError('INVALID_CONFIG', 'The credential vault is malformed. Restore it from a private backup or add the credentials again.', 'invalid');
+  return bytes;
+}
+
+function invalidVault(): CredentialStoreError {
+  return new CredentialStoreError('INVALID_CONFIG', 'The credential vault is malformed. Restore it from a private backup or add the credentials again.', 'invalid');
+}
+
+function parseVault(value: unknown): Vault {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidVault();
+  const data = value as Record<string, unknown>;
+  if (Object.keys(data).some(key => !['format', 'version', 'homeId', 'backend', 'keyCheck', 'credentials'].includes(key))
+    || data.format !== VAULT_FORMAT || data.version !== 1 || typeof data.homeId !== 'string'
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(data.homeId)
+    || typeof data.backend !== 'string' || !/^[a-z0-9-]{1,64}$/u.test(data.backend)
+    || typeof data.credentials !== 'object' || data.credentials === null || Array.isArray(data.credentials)) throw invalidVault();
+  base64Field(data.keyCheck, 64, 32);
+  const credentials: Record<string, VaultEntry> = Object.create(null) as Record<string, VaultEntry>;
+  const raw = data.credentials as Record<string, unknown>;
+  if (Object.keys(raw).length > MAX_CREDENTIALS) throw new CredentialStoreError('LIMIT_EXCEEDED', 'At most 128 named credentials are supported.', 'invalid');
+  for (const [name, entry] of Object.entries(raw)) {
+    validateProfileName(name);
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw invalidVault();
+    const item = entry as Record<string, unknown>;
+    if (Object.keys(item).some(key => !['type', 'updatedAt', 'nonce', 'ciphertext', 'tag'].includes(key))
+      || !['ftp', 'sftp', 's3', 'github'].includes(item.type as string) || typeof item.updatedAt !== 'string' || !Number.isFinite(Date.parse(item.updatedAt))) throw invalidVault();
+    base64Field(item.nonce, 32, 12); base64Field(item.tag, 32, 16); base64Field(item.ciphertext, 400_000);
+    credentials[name] = Object.freeze({ type: item.type as Credential['type'], updatedAt: item.updatedAt,
+      nonce: item.nonce as string, ciphertext: item.ciphertext as string, tag: item.tag as string });
+  }
+  return Object.freeze({ format: VAULT_FORMAT, version: 1, homeId: data.homeId, backend: data.backend, keyCheck: data.keyCheck as string, credentials: Object.freeze(credentials) });
+}
+
+function associatedData(homeId: string, name: string, type: Credential['type']): Buffer {
+  // Binds every ciphertext to its vault, name and type: entries cannot be swapped or renamed undetected.
+  return Buffer.from(JSON.stringify([VAULT_FORMAT, 1, homeId, name, type]), 'utf8');
+}
+
+function keyCheck(key: Buffer, homeId: string): string {
+  return createHmac('sha256', key).update(`${VAULT_FORMAT}/key-check/${homeId}`).digest('base64');
+}
+
+function canonical(credential: Credential): Buffer {
+  const data = credential as unknown as Record<string, unknown>;
+  return Buffer.from(JSON.stringify(Object.fromEntries(Object.keys(data).sort().map(key => [key, data[key]]))), 'utf8');
+}
+
+function encrypt(key: Buffer, homeId: string, name: string, credential: Credential): VaultEntry {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+  cipher.setAAD(associatedData(homeId, name, credential.type));
+  const plaintext = canonical(credential);
+  try {
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    return { type: credential.type, updatedAt: new Date().toISOString(), nonce: nonce.toString('base64'), ciphertext: ciphertext.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+  } finally { plaintext.fill(0); }
+}
+
+function decrypt(key: Buffer, homeId: string, name: string, entry: VaultEntry): Credential {
+  const decipher = createDecipheriv('aes-256-gcm', key, base64Field(entry.nonce, 32, 12), { authTagLength: 16 });
+  decipher.setAAD(associatedData(homeId, name, entry.type));
+  decipher.setAuthTag(base64Field(entry.tag, 32, 16));
+  let plaintext: Buffer;
+  try { plaintext = Buffer.concat([decipher.update(base64Field(entry.ciphertext, 400_000)), decipher.final()]); }
+  catch { throw new CredentialStoreError('INVALID_CONFIG', 'A stored credential failed integrity verification. Remove it and add it again.', 'invalid'); }
+  try {
+    let value: unknown;
+    try { value = JSON.parse(plaintext.toString('utf8')) as unknown; } catch { throw invalidVault(); }
+    const credential = validateCredential(value);
+    if (credential.type !== entry.type) throw invalidVault();
+    return credential;
+  } finally { plaintext.fill(0); }
+}
+
+/**
+ * Credentials live in credentials.vault.json, encrypted with AES-256-GCM under a random per-home key that only the
+ * operating system's credential store holds. Names and types stay readable for listing; values never leave the
+ * process except to the provider that needs them. Intentionally unavailable through any MCP tool.
+ */
 export class CredentialStore {
-  readonly filePath: string;
   readonly dataDirectory: string;
+  readonly vaultPath: string;
+  private readonly protector: KeyProtector;
 
-  constructor(dataDirectory: string) {
+  /** protector is an in-process seam for tests; production always uses the platform's OS store. */
+  constructor(dataDirectory: string, options: { protector?: KeyProtector } = {}) {
     this.dataDirectory = absolutePath(dataDirectory, 'The Remote MCP home directory');
-    this.filePath = path.join(this.dataDirectory, 'credentials.json');
+    this.vaultPath = path.join(this.dataDirectory, VAULT_FILE);
+    this.protector = options.protector ?? defaultKeyProtector();
   }
 
-  private async entries(): Promise<Record<string, Credential>> {
-    const value = await readPrivateJson(this.filePath);
-    if (value === undefined) return Object.create(null) as Record<string, Credential>;
-    const raw = objectValue(value);
-    if (Object.keys(raw).length > 128) throw new RemoteError('LIMIT_EXCEEDED', 'At most 128 named credentials are supported.');
-    const entries: Record<string, Credential> = Object.create(null) as Record<string, Credential>;
-    for (const [name, credential] of Object.entries(raw)) { validateProfileName(name); entries[name] = validateCredential(credential); }
-    return entries;
+  get backend(): string { return this.protector.backend; }
+
+  private async loadVault(): Promise<Vault | undefined> {
+    const raw = await readPrivateJson(this.vaultPath, VAULT_MAX_BYTES);
+    if (raw === undefined) return undefined;
+    const vault = parseVault(raw);
+    if (vault.backend !== this.protector.backend) {
+      throw new CredentialStoreError('NOT_SUPPORTED', `This credential vault is protected by ${PRODUCTION_BACKENDS.includes(vault.backend) ? vault.backend : 'an unsupported backend'}, but this system uses ${this.protector.backend}. Vaults are bound to the OS store that created them; add the credentials again on this system.`, 'invalid');
+    }
+    return vault;
   }
 
+  private reference(vault: Vault) { return { homeId: vault.homeId, dataDirectory: this.dataDirectory }; }
+
+  private async vaultKey(vault: Vault): Promise<Buffer> {
+    const key = await this.protector.read(this.reference(vault));
+    if (key === undefined) {
+      // Some stores answer "not found" instead of "locked" (a dismissed Secret Service unlock prompt, a keychain
+      // outside the search list under sudo or launchd), so the guidance covers both before suggesting a reset.
+      throw new CredentialStoreError('NOT_FOUND', `The OS credential store (${this.protector.description}) returned no vault key for this home. If it is locked or not reachable from this session (for example under sudo, launchd or SSH), unlock it and retry. If the key was deleted, stored credentials cannot be decrypted: move ${VAULT_FILE} aside, then add the credentials again.`, 'missing');
+    }
+    const expected = Buffer.from(vault.keyCheck, 'base64');
+    const actual = Buffer.from(keyCheck(key, vault.homeId), 'base64');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      key.fill(0);
+      throw new CredentialStoreError('INVALID_CONFIG', 'The OS credential store holds a different key than this vault was created with. Credentials were not decrypted.', 'invalid');
+    }
+    return key;
+  }
+
+  /** Resolves one credential for immediate use. Nothing is cached between calls. */
   async read(name: string): Promise<Credential>;
   async read<T extends Credential['type']>(name: string, type: T): Promise<Extract<Credential, { type: T }>>;
   async read(name: string, type?: Credential['type']): Promise<Credential> {
     validateProfileName(name);
-    const credential = (await this.entries())[name];
-    if (!credential) throw new RemoteError('INVALID_CONFIG', 'The configured credential reference was not found. Use the operator credential CLI to add it.');
-    if (type !== undefined && credential.type !== type) throw new RemoteError('INVALID_CONFIG', 'The credential type does not match the configured remote.');
-    return credential;
+    const vault = await this.loadVault();
+    const entry = vault && Object.hasOwn(vault.credentials, name) ? vault.credentials[name] : undefined;
+    if (!vault || !entry) throw new CredentialStoreError('INVALID_CONFIG', 'The configured credential reference was not found. Use the operator credential CLI to add it.', 'missing');
+    if (type !== undefined && entry.type !== type) throw new CredentialStoreError('INVALID_CONFIG', 'The credential type does not match the configured remote.', 'invalid');
+    const key = await this.vaultKey(vault);
+    try { return decrypt(key, vault.homeId, name, entry); }
+    finally { key.fill(0); }
   }
 
+  /** Names, types and update times only; listing never needs the OS store to be unlocked. */
   async list(): Promise<readonly CredentialMetadata[]> {
-    return Object.freeze(Object.entries(await this.entries()).sort(([left], [right]) => left.localeCompare(right, 'en'))
-      .map(([name, credential]) => Object.freeze({ name, type: credential.type })));
+    const vault = await this.loadVault();
+    return Object.freeze(Object.entries(vault?.credentials ?? {}).sort(([left], [right]) => left.localeCompare(right, 'en'))
+      .map(([name, entry]) => Object.freeze({ name, type: entry.type, updatedAt: entry.updatedAt })));
   }
 
-  async set(name: string, value: unknown): Promise<void> {
+  /** Creates the vault and its OS-held key together; a key whose vault write failed is removed again. */
+  private async mutate<T>(update: (vault: Vault, key: Buffer) => { vault?: Vault; result: T }): Promise<T> {
+    return withPrivateLock(this.dataDirectory, async () => {
+      let vault = await this.loadVault();
+      let created = false;
+      let key: Buffer;
+      if (vault === undefined) {
+        const homeId = randomUUID();
+        key = randomBytes(32);
+        vault = { format: VAULT_FORMAT, version: 1, homeId, backend: this.protector.backend, keyCheck: keyCheck(key, homeId), credentials: Object.create(null) as Record<string, VaultEntry> };
+        try { await this.protector.create(this.reference(vault), key); }
+        catch (error) { key.fill(0); throw error; }
+        created = true;
+      } else key = await this.vaultKey(vault);
+      let written = false;
+      try {
+        const { vault: next, result } = update(vault, key);
+        if (next !== undefined) {
+          await writePrivateJson(this.vaultPath, { ...next, credentials: Object.fromEntries(Object.entries(next.credentials).sort(([a], [b]) => a.localeCompare(b, 'en'))) }, VAULT_MAX_BYTES);
+          written = true;
+        }
+        return result;
+      } finally {
+        key.fill(0);
+        if (created && !written) await this.protector.remove(this.reference(vault)).catch(() => undefined);
+      }
+    });
+  }
+
+  async set(name: string, value: unknown): Promise<{ replaced: boolean }> {
     validateProfileName(name);
     const credential = validateCredential(value);
-    await withPrivateLock(this.dataDirectory, async () => {
-      const entries = await this.entries();
-      if (!Object.hasOwn(entries, name) && Object.keys(entries).length >= 128) throw new RemoteError('LIMIT_EXCEEDED', 'At most 128 named credentials are supported.');
-      entries[name] = credential;
-      await writePrivateJson(this.filePath, entries);
+    return this.mutate((vault, key) => {
+      const replaced = Object.hasOwn(vault.credentials, name);
+      if (!replaced && Object.keys(vault.credentials).length >= MAX_CREDENTIALS) throw new RemoteError('LIMIT_EXCEEDED', 'At most 128 named credentials are supported.');
+      return { vault: { ...vault, credentials: { ...vault.credentials, [name]: encrypt(key, vault.homeId, name, credential) } }, result: { replaced } };
     });
   }
 
   async remove(name: string): Promise<boolean> {
     validateProfileName(name);
     return withPrivateLock(this.dataDirectory, async () => {
-      const entries = await this.entries();
-      if (!Object.hasOwn(entries, name)) return false;
-      delete entries[name];
-      await writePrivateJson(this.filePath, entries);
+      const vault = await this.loadVault();
+      if (!vault || !Object.hasOwn(vault.credentials, name)) return false;
+      // Removal needs no key: the entry is dropped without decrypting anything.
+      const credentials = Object.fromEntries(Object.entries(vault.credentials).filter(([candidate]) => candidate !== name));
+      await writePrivateJson(this.vaultPath, { ...vault, credentials }, VAULT_MAX_BYTES);
       return true;
     });
+  }
+
+  /** Nonsecret diagnostics. Reading the key verifies access but never returns or prints it. */
+  async status(): Promise<CredentialStoreStatus> {
+    const backend = await this.protector.status();
+    let vault: Vault | undefined;
+    try { vault = await this.loadVault(); }
+    catch (error) {
+      return { backend, vault: 'invalid', credential_count: 0, vault_key: 'invalid', detail: error instanceof RemoteError ? error.message : 'The vault could not be read.' };
+    }
+    if (!vault) return { backend, vault: 'absent', credential_count: 0, vault_key: 'not_created' };
+    const count = Object.keys(vault.credentials).length;
+    try {
+      (await this.vaultKey(vault)).fill(0);
+      return { backend, vault: 'present', credential_count: count, vault_key: 'available' };
+    } catch (error) {
+      const state = error instanceof CredentialStoreError ? error.state : 'unavailable';
+      const keyState = state === 'missing' || state === 'locked' || state === 'invalid' ? state : 'unavailable';
+      return { backend, vault: 'present', credential_count: count, vault_key: keyState, detail: error instanceof RemoteError ? error.message : 'The vault key could not be read.' };
+    }
   }
 }

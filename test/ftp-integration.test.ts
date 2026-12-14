@@ -7,7 +7,10 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FTP_ROOT, startFtpServer, TEST_CA_PEM, type FtpTestServer } from './helpers/ftp-server.js';
 
-const bundle = fileURLToPath(new URL('../../dist/remote.mjs', import.meta.url));
+// FTP always needs a saved credential, so these runs use the CLI test entry with a file-backed test key protector
+// instead of the bundle, which would write to the machine's real OS credential store. The bundle itself is
+// exercised end to end by the SFTP, CLI and MCP suites.
+const entry = fileURLToPath(new URL('./helpers/cli-entry.js', import.meta.url));
 type Output = { status: number; stdout: string; stderr: string };
 
 async function operator(t: TestContext, server: FtpTestServer, options: { secure: boolean; trustCertificate?: boolean }) {
@@ -22,6 +25,7 @@ async function operator(t: TestContext, server: FtpTestServer, options: { secure
   delete env.NODE_EXTRA_CA_CERTS;
   delete env.NODE_TLS_REJECT_UNAUTHORIZED;
   env.REMOTE_MCP_REMOTE_TIMEOUT_MS = '8000';
+  env.TEST_KEY_PROTECTOR_DIR = path.join(base, 'test key protector');
   if (options.trustCertificate) {
     const authority = path.join(base, 'test authority.pem');
     await writeFile(authority, TEST_CA_PEM);
@@ -29,7 +33,7 @@ async function operator(t: TestContext, server: FtpTestServer, options: { secure
   }
   async function run(args: string[], input = ''): Promise<Output> {
     const result = await new Promise<Output>((resolve, reject) => {
-      const child = execFile(process.execPath, [bundle, '--config', config, ...args], {
+      const child = execFile(process.execPath, [entry, '--config', config, ...args], {
         cwd: workspace, env, timeout: 30_000, encoding: 'utf8', maxBuffer: 1_048_576, windowsHide: true,
       }, (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') reject(error);
@@ -69,7 +73,7 @@ async function applied(invoke: (args: string[]) => Promise<string>, direction: '
   assert.match(output, /"baseline_saved": true/);
 }
 
-test('bundled CLI uses real passive FTP for binary pull, push and replacement rename', { timeout: 120_000 }, async t => {
+test('operator CLI uses real passive FTP for binary pull, push and replacement rename', { timeout: 120_000 }, async t => {
   const server = await startFtpServer({ rejectEpsv: true });
   t.after(() => server.close());
   const incoming = bytes(131_079, 3);
@@ -120,7 +124,7 @@ test('bundled CLI uses real passive FTP for binary pull, push and replacement re
   assert.match(rejected.stderr, /IO_ERROR/);
 });
 
-test('bundled CLI verifies FTPS certificates and encrypts control and binary data channels', { timeout: 120_000 }, async t => {
+test('operator CLI verifies FTPS certificates and encrypts control and binary data channels', { timeout: 120_000 }, async t => {
   const server = await startFtpServer({ tls: true });
   t.after(() => server.close());
   const incoming = bytes(65_557, 11);
@@ -144,7 +148,7 @@ test('bundled CLI verifies FTPS certificates and encrypts control and binary dat
   assert.deepEqual(server.failures, []);
 });
 
-test('bundled FTPS rejects an untrusted issuer and a trusted certificate for the wrong host', { timeout: 120_000 }, async t => {
+test('operator CLI FTPS rejects an untrusted issuer and a trusted certificate for the wrong host', { timeout: 120_000 }, async t => {
   for (const wrongHostname of [false, true]) {
     const server = await startFtpServer({ tls: true, wrongHostname });
     t.after(() => server.close());

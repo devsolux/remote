@@ -15,7 +15,19 @@ export interface SFTPDefinition {
   readonly port?: number;
   readonly root: string;
   readonly hostKeySha256: string;
-  readonly credential: string;
+  /**
+   * credential (default): a password or private key from the OS-protected vault.
+   * agent: keys held by a running SSH agent. privateKeyPath: an unencrypted private key file managed with OpenSSH.
+   */
+  readonly auth?: 'credential' | 'agent' | 'privateKeyPath';
+  /** Required for credential authentication; forbidden otherwise. */
+  readonly credential?: string;
+  /** Required for agent and privateKeyPath authentication. */
+  readonly username?: string;
+  /** Unix socket, Windows named pipe or "pageant"; defaults to SSH_AUTH_SOCK, or the Windows OpenSSH agent pipe. */
+  readonly agentSocket?: string;
+  /** Absolute, or relative to the user's home with ~/ (and ~\ on Windows). */
+  readonly privateKeyPath?: string;
 }
 
 export interface S3Definition {
@@ -26,19 +38,48 @@ export interface S3Definition {
   readonly endpoint?: string;
   readonly forcePathStyle?: boolean;
   readonly allowInsecure?: boolean;
-  readonly credential: string;
+  /** Exactly one of credential (OS-protected vault) or awsProfile (the operator's AWS shared configuration). */
+  readonly credential?: string;
+  readonly awsProfile?: string;
 }
 
-export interface GithubDefinition {
+interface GithubCommonDefinition {
   readonly type: 'github';
   readonly owner: string;
   readonly repo: string;
-  readonly branch: string;
-  readonly prefix?: string;
   readonly apiUrl?: string;
   readonly allowInsecure?: boolean;
-  readonly credential: string;
+  /** auto (default) uses GitHub CLI when installed and the HTTP API only when gh is absent. */
+  readonly transport?: 'auto' | 'cli' | 'api';
+  /** Optional with GitHub CLI (gh's own login is used otherwise); required for the HTTP API. */
+  readonly credential?: string;
 }
+
+/** Branch deployer (the default): one non-force commit per sync to an existing branch, optionally under a prefix. */
+export interface GithubBranchDefinition extends GithubCommonDefinition {
+  readonly deploy?: 'branch';
+  readonly branch: string;
+  readonly prefix?: string;
+}
+
+/**
+ * Release deployer: files are the assets of the one release identified by tag. Remote MCP creates that release only
+ * when createRelease is set, and then as a draft unless draft is false; it never deletes releases or moves tags.
+ */
+export interface GithubReleaseDefinition extends GithubCommonDefinition {
+  readonly deploy: 'release';
+  readonly tag: string;
+  readonly createRelease?: boolean;
+  /** Only when creating: the branch or commit SHA a new tag points at (GitHub's default branch otherwise). */
+  readonly target?: string;
+  /** Only when creating: the release title (the tag otherwise). */
+  readonly releaseName?: string;
+  /** Only when creating: draft (default true) and prerelease (default false). */
+  readonly draft?: boolean;
+  readonly prerelease?: boolean;
+}
+
+export type GithubDefinition = GithubBranchDefinition | GithubReleaseDefinition;
 
 export type RemoteDefinition = FTPDefinition | SFTPDefinition | S3Definition | GithubDefinition;
 
@@ -62,6 +103,8 @@ export interface S3Credential {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
   readonly sessionToken?: string;
+  /** ISO 8601 expiry of temporary credentials; expired credentials are refused before contacting S3. */
+  readonly expiration?: string;
 }
 
 export interface GithubCredential {
@@ -126,11 +169,18 @@ export interface CommitResult {
 /** A minimal filesystem boundary; all paths are safe POSIX paths relative to a configured root. */
 export interface RemoteFileSystem {
   readonly kind: RemoteDefinition['type'];
+  /**
+   * Nonsecret description of the transport and authenticated identity (keyed digests, never secrets). A sync plan
+   * records it at preview time and an apply refuses to run when it changed. Never returned through MCP.
+   */
+  readonly identity: string;
   readonly capabilities: {
     readonly conditionalWrites: boolean;
     readonly atomicBatch: boolean;
   };
   list(signal?: AbortSignal): Promise<RemoteListing>;
+  /** Refuses, at preview time, a path this remote cannot store (for example a nested path as a release asset). */
+  assertWritable?(path: string): void;
   read(path: string, signal?: AbortSignal): Promise<RemoteRead>;
   commit(changes: readonly RemoteWrite[], options: CommitOptions): Promise<CommitResult>;
   close(): Promise<void>;
@@ -140,4 +190,18 @@ export interface RemoteFileSystem {
 export interface PartialCommitError extends Error {
   readonly writtenPaths: readonly string[];
   readonly uncertainPath?: string;
+}
+
+/** Process-local policy for locating GitHub CLI; see remote/github-cli.ts. */
+export interface GithubCliSettings {
+  readonly configuredPath?: string;
+  readonly untrustedDirectories: readonly string[];
+}
+
+/** What a connector needs besides the definition. Credentials are resolved late, per connection, and never cached. */
+export interface ConnectContext {
+  readonly limits: RemoteLimits;
+  readonly credential: <T extends Credential['type']>(name: string, type: T) => Promise<Extract<Credential, { type: T }>>;
+  readonly githubCli: GithubCliSettings;
+  readonly signal?: AbortSignal;
 }

@@ -2,9 +2,13 @@ import {
   GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
   type GetObjectCommandOutput, type ListObjectsV2CommandOutput, type S3ClientConfig,
 } from '@aws-sdk/client-s3';
+import { fromIni } from '@aws-sdk/credential-provider-ini';
 import { abortError, checkCancelled, RemoteError } from '../errors.js';
+import { identityDigest } from './identity.js';
 import type { S3Definition, S3Credential, RemoteFileSystem, RemoteLimits } from './types.js';
 import { validateRemotePath as relativePath, normalizeRemotePrefix } from './paths.js';
+interface AwsCredentialIdentity { readonly accessKeyId: string; readonly secretAccessKey: string; readonly sessionToken?: string; readonly expiration?: Date }
+type AwsCredentialIdentityProvider = () => Promise<AwsCredentialIdentity>;
 type S3Command = GetObjectCommand | ListObjectsV2Command | PutObjectCommand;
 type Change = Parameters<RemoteFileSystem['commit']>[0][number];
 
@@ -63,7 +67,7 @@ class S3FileSystem implements RemoteFileSystem {
   private listedRevisions = new Map<string, string>();
   private closed = false;
 
-  constructor(private readonly definition: S3Definition, private readonly limits: RemoteLimits, private readonly client: S3Transport) {
+  constructor(private readonly definition: S3Definition, private readonly limits: RemoteLimits, private readonly client: S3Transport, readonly identity: string) {
     this.prefix = prefixPath(definition.prefix);
   }
 
@@ -220,16 +224,36 @@ class S3FileSystem implements RemoteFileSystem {
   }
 }
 
-export async function connectS3(definition: S3Definition, credential: S3Credential, limits: RemoteLimits, options: {
+/** AWS-operated endpoints only: a named AWS profile's credentials are never signed for a third-party S3 service. */
+export function awsOperatedEndpoint(endpoint: string | undefined): boolean {
+  if (endpoint === undefined) return true;
+  let url: URL;
+  try { url = new URL(endpoint); } catch { return false; }
+  return url.protocol === 'https:' && /(?:^|\.)amazonaws\.com(?:\.cn)?$/u.test(url.hostname);
+}
+
+function assertUnexpired(expiration: Date | string | undefined): void {
+  if (expiration === undefined) return;
+  const time = expiration instanceof Date ? expiration.getTime() : Date.parse(expiration);
+  // A margin keeps a long preview or apply from starting with credentials about to lapse.
+  if (Number.isFinite(time) && time <= Date.now() + 60_000) {
+    throw new RemoteError('ACCESS_DENIED', 'The S3 credentials have expired or expire within a minute. Store fresh temporary credentials with remote-mcp credential set, or refresh the AWS profile session.');
+  }
+}
+
+export async function connectS3(definition: S3Definition, credential: S3Credential | undefined, limits: RemoteLimits, options: {
   client?: S3Transport;
   /** Exercise the real SDK's endpoint resolution and signing without network I/O in tests. */
   requestHandler?: S3ClientConfig['requestHandler'];
+  /** Test seam for a named AWS profile; production reads the operator's shared AWS configuration with fromIni. */
+  profileProvider?: (profile: string) => AwsCredentialIdentityProvider;
 } = {}): Promise<RemoteFileSystem> {
-  if (definition.type !== 's3' || credential.type !== 's3'
+  if (definition.type !== 's3'
     || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(definition.bucket)
     || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(definition.region)) throw new RemoteError('INVALID_CONFIG', 'Invalid S3 connection configuration.');
   prefixPath(definition.prefix);
-  if (!credential.accessKeyId || !credential.secretAccessKey) throw new RemoteError('INVALID_CONFIG', 'The S3 credential must contain an access key and secret key.');
+  if ((credential === undefined) === (definition.awsProfile === undefined)) throw new RemoteError('INVALID_CONFIG', 'S3 needs exactly one of a saved credential or an awsProfile.');
+  if (credential !== undefined && (credential.type !== 's3' || !credential.accessKeyId || !credential.secretAccessKey)) throw new RemoteError('INVALID_CONFIG', 'The S3 credential must contain an access key and secret key.');
   let endpoint: string | undefined;
   if (definition.endpoint !== undefined) {
     let url: URL;
@@ -239,10 +263,29 @@ export async function connectS3(definition: S3Definition, credential: S3Credenti
     }
     endpoint = url.toString();
   }
+  let resolved: AwsCredentialIdentity;
+  let identity: string;
+  if (definition.awsProfile !== undefined) {
+    if (!awsOperatedEndpoint(endpoint)) throw new RemoteError('INVALID_CONFIG', 'awsProfile credentials are only sent to AWS-operated HTTPS endpoints. Use a saved credential for other S3-compatible services.');
+    const provider = (options.profileProvider ?? (profile => fromIni({ profile })))(definition.awsProfile);
+    try { resolved = await provider(); }
+    catch { throw new RemoteError('ACCESS_DENIED', 'The configured AWS profile could not provide credentials. Check it with the AWS CLI (for example, aws sts get-caller-identity --profile NAME); provider details are not exposed.'); }
+    if (typeof resolved?.accessKeyId !== 'string' || !resolved.accessKeyId || typeof resolved.secretAccessKey !== 'string' || !resolved.secretAccessKey) {
+      throw new RemoteError('ACCESS_DENIED', 'The configured AWS profile returned incomplete credentials.');
+    }
+    assertUnexpired(resolved.expiration);
+    // Profiles may legitimately rotate temporary keys between preview and apply; the profile is the identity.
+    identity = `s3:profile:${definition.awsProfile}`;
+  } else {
+    assertUnexpired(credential!.expiration);
+    resolved = { accessKeyId: credential!.accessKeyId, secretAccessKey: credential!.secretAccessKey,
+      ...(credential!.sessionToken === undefined ? {} : { sessionToken: credential!.sessionToken }) };
+    identity = `s3:credential:${identityDigest('s3', credential!.accessKeyId, credential!.secretAccessKey, credential!.sessionToken ?? '')}`;
+  }
   const client = options.client ?? new S3Client({
     region: definition.region,
-    credentials: { accessKeyId: credential.accessKeyId, secretAccessKey: credential.secretAccessKey,
-      ...(credential.sessionToken === undefined ? {} : { sessionToken: credential.sessionToken }) },
+    credentials: { accessKeyId: resolved.accessKeyId, secretAccessKey: resolved.secretAccessKey,
+      ...(resolved.sessionToken === undefined ? {} : { sessionToken: resolved.sessionToken }) },
     ...(endpoint === undefined ? {} : { endpoint }),
     // Authority comes from this project's definition, never AWS_ENDPOINT_URL*,
     // AWS_PROFILE, or a shared AWS config's endpoint_url (which can be HTTP).
@@ -251,5 +294,5 @@ export async function connectS3(definition: S3Definition, credential: S3Credenti
     followRegionRedirects: false, maxAttempts: 1, requestChecksumCalculation: 'WHEN_REQUIRED',
     ...(options.requestHandler === undefined ? {} : { requestHandler: options.requestHandler }),
   });
-  return new S3FileSystem(definition, limits, client);
+  return new S3FileSystem(definition, limits, client, identity);
 }

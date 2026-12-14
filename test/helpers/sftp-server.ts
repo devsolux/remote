@@ -33,6 +33,10 @@ export interface SftpFixture {
   readonly hostKeySha256: string;
   readonly username: string;
   readonly password: string;
+  /** OpenSSH-format private key the server accepts for public-key and agent authentication. */
+  readonly clientPrivateKey: string;
+  /** Authentication methods the server accepted, in order. */
+  readonly accepted: string[];
   readonly counts: SftpFixtureCounts;
   readonly failures: string[];
   close(): Promise<void>;
@@ -299,14 +303,28 @@ function serve(channel: ServerChannel, root: string, counts: SftpFixtureCounts, 
   return { close };
 }
 
+/** ssh2's ed25519 generator occasionally emits a key its own parser rejects (about 1 in 200); retry until it parses. */
+export function generateEd25519(options?: { passphrase: string; cipher: string; rounds: number }): { private: string; public: string } {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const pair = options ? utils.generateKeyPairSync('ed25519', options) : utils.generateKeyPairSync('ed25519');
+    const parsed = utils.parseKey(pair.private, options?.passphrase);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair;
+  }
+  throw new Error('Could not generate an ephemeral ed25519 key.');
+}
+
 export async function startSftpServer(serverRoot: string): Promise<SftpFixture> {
   const root = await realpath(serverRoot);
-  const keys = utils.generateKeyPairSync('ed25519');
+  const keys = generateEd25519();
   const parsed = utils.parseKey(keys.private);
   if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('Could not generate the ephemeral SSH host key.');
   const hostKeySha256 = `SHA256:${createHash('sha256').update(parsed.getPublicSSH()).digest('base64').replace(/=$/u, '')}`;
   const username = 'remote-mcp-fixture';
   const password = randomBytes(24).toString('base64url');
+  const client = generateEd25519();
+  const clientKey = utils.parseKey(client.public);
+  if (clientKey instanceof Error || Array.isArray(clientKey)) throw new Error('Could not generate the ephemeral client key.');
+  const accepted: string[] = [];
   const counts: SftpFixtureCounts = { connections: 0, authentications: 0, requests: 0, reads: 0, writes: 0, posixRenames: 0 };
   const failures: string[] = [];
   const sessions = new Set<ReturnType<typeof serve>>();
@@ -315,8 +333,14 @@ export async function startSftpServer(serverRoot: string): Promise<SftpFixture> 
     client.on('error', () => { /* Host-pin rejection closes an unauthenticated connection. */ });
     client.on('authentication', context => {
       if (context.method === 'password' && context.username === username && context.password === password) {
-        counts.authentications++; context.accept();
-      } else context.reject(['password']);
+        counts.authentications++; accepted.push('password'); context.accept();
+      } else if (context.method === 'publickey' && context.username === username && context.key.algo === clientKey.type
+        && context.key.data.equals(clientKey.getPublicSSH())) {
+        // Without a signature the client is only asking whether the key is acceptable.
+        if (!context.signature || !context.blob) { context.accept(); return; }
+        if (clientKey.verify(context.blob, context.signature, context.hashAlgo) !== true) { context.reject(['password', 'publickey']); return; }
+        counts.authentications++; accepted.push('publickey'); context.accept();
+      } else context.reject(['password', 'publickey']);
     });
     client.on('ready', () => client.on('session', accept => {
       const session = accept();
@@ -341,7 +365,7 @@ export async function startSftpServer(serverRoot: string): Promise<SftpFixture> 
   if (!address || typeof address === 'string') throw new Error('The loopback server did not receive a TCP port.');
   let closing: Promise<void> | undefined;
   return {
-    host: '127.0.0.1', port: address.port, hostKeySha256, username, password, counts, failures,
+    host: '127.0.0.1', port: address.port, hostKeySha256, username, password, clientPrivateKey: client.private, accepted, counts, failures,
     close() {
       closing ??= (async () => {
         const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

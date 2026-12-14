@@ -1,8 +1,12 @@
 import { realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RemoteError, errorCode } from './errors.js';
 import { readPrivateJson, resolveProfilePaths, validateProfileName } from './profile-store.js';
+import { gitRefName, githubUploadsRoot } from './remote/github-api.js';
+import { githubCliHost } from './remote/github-cli.js';
+import { resolvePrivateKeyPath } from './remote/ssh-key-path.js';
 import { normalizeRemotePrefix, validateRemoteRoot } from './remote/paths.js';
 import type { ProjectDefinition, RemoteDefinition } from './remote/types.js';
 
@@ -26,6 +30,8 @@ export interface RuntimeConfig {
   readonly sensitivePaths: readonly string[];
   readonly configFile: string | null;
   readonly dataDirectory: string;
+  /** Operator-configured absolute path to GitHub CLI; null searches PATH and well-known install directories. */
+  readonly githubCliPath: string | null;
   readonly remotes: Readonly<Record<string, RemoteDefinition>>;
   readonly projects: Readonly<Record<string, ProjectDefinition>>;
 }
@@ -42,6 +48,7 @@ export interface ConfigDocument {
   readonly maxSyncFiles?: number;
   readonly maxSyncBytes?: number;
   readonly remoteTimeoutMs?: number;
+  readonly githubCliPath?: string;
   readonly remotes?: Readonly<Record<string, RemoteDefinition>>;
   readonly projects?: Readonly<Record<string, ProjectDefinition>>;
 }
@@ -127,7 +134,37 @@ function scalarPolicy(env: NodeJS.ProcessEnv) {
   };
 }
 
-export async function loadConfig(env: NodeJS.ProcessEnv = process.env, _cwd: string = process.cwd()): Promise<RuntimeConfig> {
+/**
+ * Well-known operating-system and provider credential locations. File tools and sync never read or write them, even
+ * inside an approved root. This is best-effort location filtering, not secret detection.
+ */
+export function credentialLocations(env: NodeJS.ProcessEnv, homeDir: string, platform: NodeJS.Platform = process.platform): string[] {
+  const locations = [
+    ['.ssh'], ['.aws'], ['.gnupg'], ['.netrc'], ['_netrc'], ['.git-credentials'], ['.config', 'gh'], ['.config', 'git', 'credentials'],
+    ['.docker', 'config.json'], ['.kube', 'config'], ['.config', 'gcloud'], ['.azure'],
+    ['Library', 'Keychains'], ['.local', 'share', 'keyrings'], ['.local', 'share', 'kwalletd'],
+  ].map(parts => path.join(homeDir, ...parts));
+  const absolute = (value: string | undefined) => typeof value === 'string' && value.length > 0 && !value.includes('\0') && path.isAbsolute(value) ? value : undefined;
+  for (const value of [absolute(env.GH_CONFIG_DIR), absolute(env.AWS_SHARED_CREDENTIALS_FILE), absolute(env.AWS_CONFIG_FILE)]) if (value) locations.push(value);
+  const xdgConfig = absolute(env.XDG_CONFIG_HOME);
+  if (xdgConfig) locations.push(path.join(xdgConfig, 'gh'));
+  const xdgData = absolute(env.XDG_DATA_HOME);
+  if (xdgData) locations.push(path.join(xdgData, 'keyrings'));
+  if (platform === 'win32') {
+    const appData = absolute(env.APPDATA); const localAppData = absolute(env.LOCALAPPDATA);
+    if (appData) locations.push(path.join(appData, 'GitHub CLI'), path.join(appData, 'Microsoft', 'Credentials'), path.join(appData, 'Microsoft', 'Protect'));
+    if (localAppData) locations.push(path.join(localAppData, 'Microsoft', 'Credentials'));
+  }
+  return [...new Set(locations.map(item => path.resolve(item)))];
+}
+
+async function sensitiveLocations(dataDirectory: string, env: NodeJS.ProcessEnv, homeDir: string, extra: readonly string[] = []): Promise<readonly string[]> {
+  const items = [dataDirectory, ...credentialLocations(env, homeDir), ...extra];
+  const canonical = await Promise.all(items.map(item => canonicalPotentialPath(item).catch(() => item)));
+  return Object.freeze([...new Set([...items, ...canonical])]);
+}
+
+export async function loadConfig(env: NodeJS.ProcessEnv = process.env, _cwd: string = process.cwd(), homeDir: string = os.homedir()): Promise<RuntimeConfig> {
   validateEnvironment(env);
   let requestedRoots: unknown = [];
   if (env.REMOTE_MCP_ROOTS !== undefined) {
@@ -136,10 +173,10 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env, _cwd: str
   }
   const roots = await canonicalRoots(requestedRoots, env.REMOTE_MCP_ROOTS === undefined);
   const { dataDirectory } = resolveProfilePaths(env);
-  const sensitivePaths = Object.freeze([...new Set([dataDirectory, await canonicalPotentialPath(dataDirectory)])]);
+  const sensitivePaths = await sensitiveLocations(dataDirectory, env, homeDir);
   return Object.freeze({
     roots: Object.freeze(roots), ...scalarPolicy(env), maxSearchEntries: 10_000, maxSearchMs: 5_000,
-    protectedPaths: sensitivePaths, sensitivePaths, configFile: null, dataDirectory,
+    protectedPaths: sensitivePaths, sensitivePaths, configFile: null, dataDirectory, githubCliPath: null,
     remotes: Object.freeze(Object.create(null) as Record<string, RemoteDefinition>),
     projects: Object.freeze(Object.create(null) as Record<string, ProjectDefinition>),
   });
@@ -189,11 +226,29 @@ function endpointValue(value: unknown, insecure: boolean | undefined): string {
   return endpoint.href;
 }
 
+function credentialName(data: Record<string, unknown>, required: boolean): string | undefined {
+  if (data.credential === undefined) {
+    if (required) throw new RemoteError('INVALID_CONFIG', 'This remote requires a credential reference (the name of a credential saved with remote-mcp credential set).');
+    return undefined;
+  }
+  validateProfileName(data.credential);
+  return data.credential;
+}
+
+function absoluteLocalPath(value: unknown, label: string): string {
+  textValue(value, label, 4096);
+  if (!path.isAbsolute(value)) throw new RemoteError('INVALID_CONFIG', `${label} must be an absolute path.`);
+  return path.resolve(value);
+}
+
+function forbid(data: Record<string, unknown>, names: readonly string[], context: string): void {
+  const present = names.find(name => data[name] !== undefined);
+  if (present !== undefined) throw new RemoteError('INVALID_CONFIG', `${present} cannot be combined with ${context}.`);
+}
+
 /** Strict provider schemas ensure config files and runtime policy never contain raw secrets. */
 export function validateRemoteDefinition(value: unknown): RemoteDefinition {
   const data = recordValue(value, 'A remote definition');
-  validateProfileName(data.credential);
-  const credential = data.credential;
   const allowInsecure = optionalBoolean(data, 'allowInsecure');
   try {
     switch (data.type) {
@@ -201,17 +256,18 @@ export function validateRemoteDefinition(value: unknown): RemoteDefinition {
       case 'sftp': {
         strictFields(data, data.type === 'ftp'
           ? ['type', 'host', 'port', 'root', 'secure', 'allowInsecure', 'credential']
-          : ['type', 'host', 'port', 'root', 'hostKeySha256', 'credential'], 'remote');
+          : ['type', 'host', 'port', 'root', 'hostKeySha256', 'auth', 'credential', 'username', 'agentSocket', 'privateKeyPath'], 'remote');
         textValue(data.host, 'Remote host', 253);
         if (/[\s/\\@?#]/u.test(data.host)) throw new RemoteError('INVALID_CONFIG', 'Remote host must be a hostname or IP address without a URL scheme or credentials.');
         textValue(data.root, 'Remote root', 4096);
         const root = validateRemoteRoot(data.root);
         const port = optionalPort(data);
-        const common = { host: data.host, root, credential, ...(port === undefined ? {} : { port }) };
+        const common = { host: data.host, root, ...(port === undefined ? {} : { port }) };
         if (data.type === 'ftp') {
+          const credential = credentialName(data, true)!;
           if (data.secure !== undefined && typeof data.secure !== 'boolean' && data.secure !== 'implicit') throw new RemoteError('INVALID_CONFIG', 'FTP secure must be true, false or "implicit".');
           if (data.secure === false && allowInsecure !== true) throw new RemoteError('INVALID_CONFIG', 'Plain FTP requires explicit allowInsecure: true.');
-          return Object.freeze({ type: 'ftp', ...common, secure: data.secure ?? true,
+          return Object.freeze({ type: 'ftp', ...common, credential, secure: data.secure ?? true,
             ...(allowInsecure === undefined ? {} : { allowInsecure }),
           });
         }
@@ -220,37 +276,106 @@ export function validateRemoteDefinition(value: unknown): RemoteDefinition {
         const encoded = data.hostKeySha256.slice(7).replace(/=$/u, '');
         const fingerprint = Buffer.from(encoded, 'base64');
         if (fingerprint.length !== 32 || fingerprint.toString('base64').replace(/=$/u, '') !== encoded) throw new RemoteError('INVALID_CONFIG', 'SFTP host key fingerprint must contain a canonical SHA-256 digest.');
-        return Object.freeze({ type: 'sftp', ...common, hostKeySha256: `SHA256:${encoded}` });
+        const pinned = { type: 'sftp' as const, ...common, hostKeySha256: `SHA256:${encoded}` };
+        const auth = data.auth ?? 'credential';
+        if (auth === 'credential') {
+          forbid(data, ['username', 'agentSocket', 'privateKeyPath'], 'credential authentication (the username is part of the saved credential)');
+          return Object.freeze({ ...pinned, credential: credentialName(data, true)! });
+        }
+        if (auth !== 'agent' && auth !== 'privateKeyPath') throw new RemoteError('INVALID_CONFIG', 'SFTP auth must be "credential", "agent" or "privateKeyPath".');
+        forbid(data, ['credential'], `auth "${auth}"; it uses no saved credential`);
+        textValue(data.username, 'SFTP username', 256);
+        if (auth === 'agent') {
+          forbid(data, ['privateKeyPath'], 'auth "agent"');
+          let agentSocket: string | undefined;
+          if (data.agentSocket !== undefined) {
+            textValue(data.agentSocket, 'SFTP agentSocket', 4096);
+            if (!path.isAbsolute(data.agentSocket) && !/^\\\\[.?]\\pipe\\[^\\/:*?"<>|]{1,256}$/u.test(data.agentSocket) && data.agentSocket !== 'pageant') {
+              throw new RemoteError('INVALID_CONFIG', 'agentSocket must be an absolute Unix socket path, a Windows named pipe (\\\\.\\pipe\\NAME) or "pageant".');
+            }
+            agentSocket = data.agentSocket;
+          }
+          return Object.freeze({ ...pinned, auth, username: data.username, ...(agentSocket === undefined ? {} : { agentSocket }) });
+        }
+        forbid(data, ['agentSocket'], 'auth "privateKeyPath"');
+        // Kept as written (~/ stays portable between machines); resolved again when connecting.
+        resolvePrivateKeyPath(data.privateKeyPath);
+        return Object.freeze({ ...pinned, auth, username: data.username, privateKeyPath: data.privateKeyPath as string });
       }
       case 's3': {
-        strictFields(data, ['type', 'bucket', 'prefix', 'region', 'endpoint', 'forcePathStyle', 'allowInsecure', 'credential'], 'remote');
+        strictFields(data, ['type', 'bucket', 'prefix', 'region', 'endpoint', 'forcePathStyle', 'allowInsecure', 'credential', 'awsProfile'], 'remote');
         textValue(data.bucket, 'S3 bucket', 63);
         if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u.test(data.bucket)) throw new RemoteError('INVALID_CONFIG', 'S3 bucket must be a 3–63 character lowercase DNS-style bucket name.');
         textValue(data.region, 'S3 region', 63);
         if (!/^[a-z0-9][a-z0-9-]{0,62}$/u.test(data.region)) throw new RemoteError('INVALID_CONFIG', 'S3 region must be a lowercase region identifier.');
         if (data.prefix !== undefined && typeof data.prefix !== 'string') throw new RemoteError('INVALID_CONFIG', 'Remote prefix must be text.');
         const forcePathStyle = optionalBoolean(data, 'forcePathStyle');
-        return Object.freeze({ type: 's3', bucket: data.bucket, region: data.region, credential,
+        const endpoint = data.endpoint === undefined ? undefined : endpointValue(data.endpoint, allowInsecure);
+        let awsProfile: string | undefined;
+        if (data.awsProfile !== undefined) {
+          textValue(data.awsProfile, 'S3 awsProfile', 64);
+          if (!/^[A-Za-z0-9][A-Za-z0-9_.@+=,-]{0,63}$/u.test(data.awsProfile)) throw new RemoteError('INVALID_CONFIG', 'awsProfile must be an AWS shared-configuration profile name.');
+          forbid(data, ['credential'], 'awsProfile; choose one credential source');
+          if (endpoint !== undefined && !/^https:\/\/(?:[^/]+\.)?amazonaws\.com(?:\.cn)?(?::443)?\//u.test(endpoint)) {
+            throw new RemoteError('INVALID_CONFIG', 'awsProfile credentials are only sent to AWS-operated HTTPS endpoints. Use a saved credential for other S3-compatible services.');
+          }
+          awsProfile = data.awsProfile;
+        }
+        const credential = awsProfile === undefined ? credentialName(data, true) : undefined;
+        return Object.freeze({ type: 's3', bucket: data.bucket, region: data.region,
+          ...(credential === undefined ? {} : { credential }), ...(awsProfile === undefined ? {} : { awsProfile }),
           ...(data.prefix === undefined ? {} : { prefix: normalizeRemotePrefix(data.prefix) }),
-          ...(data.endpoint === undefined ? {} : { endpoint: endpointValue(data.endpoint, allowInsecure) }),
+          ...(endpoint === undefined ? {} : { endpoint }),
           ...(forcePathStyle === undefined ? {} : { forcePathStyle }),
           ...(allowInsecure === undefined ? {} : { allowInsecure }),
         });
       }
       case 'github': {
-        strictFields(data, ['type', 'owner', 'repo', 'branch', 'prefix', 'apiUrl', 'allowInsecure', 'credential'], 'remote');
+        const release = data.deploy === 'release';
+        if (data.deploy !== undefined && data.deploy !== 'branch' && !release) throw new RemoteError('INVALID_CONFIG', 'GitHub deploy must be "branch" or "release".');
+        const common = ['type', 'deploy', 'owner', 'repo', 'apiUrl', 'allowInsecure', 'transport', 'credential'];
+        strictFields(data, release ? [...common, 'tag', 'createRelease', 'target', 'releaseName', 'draft', 'prerelease'] : [...common, 'branch', 'prefix'], release ? 'release remote' : 'remote');
         textValue(data.owner, 'GitHub owner', 100); textValue(data.repo, 'GitHub repository', 100);
         if ([data.owner, data.repo].some(name => !/^[a-zA-Z0-9_.-]+$/u.test(name) || name === '.' || name === '..')) throw new RemoteError('INVALID_CONFIG', 'GitHub owner and repository must be individual names, not paths or URLs.');
-        textValue(data.branch, 'GitHub branch', 255);
-        if (/[\s\\~^:?*\[\]]/u.test(data.branch) || data.branch === '@' || data.branch.startsWith('-') || data.branch.includes('..') || data.branch.includes('@{')
-          || data.branch.split('/').some(segment => segment === '' || segment.startsWith('.') || segment.endsWith('.lock')) || data.branch.endsWith('.')) {
-          throw new RemoteError('INVALID_CONFIG', 'GitHub branch must be a valid explicit branch name.');
-        }
-        if (data.prefix !== undefined && typeof data.prefix !== 'string') throw new RemoteError('INVALID_CONFIG', 'Remote prefix must be text.');
-        return Object.freeze({ type: 'github', owner: data.owner, repo: data.repo, branch: data.branch, credential,
-          ...(data.prefix === undefined ? {} : { prefix: normalizeRemotePrefix(data.prefix) }),
-          ...(data.apiUrl === undefined ? {} : { apiUrl: endpointValue(data.apiUrl, allowInsecure) }),
+        if (data.transport !== undefined && data.transport !== 'auto' && data.transport !== 'cli' && data.transport !== 'api') throw new RemoteError('INVALID_CONFIG', 'GitHub transport must be "auto", "cli" or "api".');
+        const apiUrl = data.apiUrl === undefined ? undefined : endpointValue(data.apiUrl, allowInsecure);
+        const cliEndpoint = new URL(apiUrl ?? 'https://api.github.com/');
+        if (!cliEndpoint.pathname.endsWith('/')) cliEndpoint.pathname += '/';
+        const addressable = githubCliHost(cliEndpoint) !== undefined;
+        if (data.transport === 'cli' && !addressable) throw new RemoteError('INVALID_CONFIG', 'GitHub CLI can address github.com, GHE.com and GitHub Enterprise Server HTTPS endpoints ending in /api/v3 only.');
+        // The HTTP API (an explicit api transport, or an endpoint gh cannot address) always needs a saved token.
+        const credential = credentialName(data, data.transport === 'api' || !addressable);
+        const shared = {
+          ...(credential === undefined ? {} : { credential }),
+          ...(data.transport === undefined ? {} : { transport: data.transport as 'auto' | 'cli' | 'api' }),
+          ...(apiUrl === undefined ? {} : { apiUrl }),
           ...(allowInsecure === undefined ? {} : { allowInsecure }),
+        };
+        if (release) {
+          if (!gitRefName(data.tag) || !/^[A-Za-z0-9][A-Za-z0-9._/+-]*$/u.test(data.tag)) throw new RemoteError('INVALID_CONFIG', 'A release remote needs a "tag" such as v1.2.3: letters, digits, ".", "_", "-", "+" and "/" only, following Git tag rules.');
+          if (githubUploadsRoot(cliEndpoint) === undefined) throw new RemoteError('INVALID_CONFIG', 'Release deployment needs a GitHub endpoint with a known upload address: github.com, a GHE.com tenant, or GitHub Enterprise Server at /api/v3/.');
+          const createRelease = optionalBoolean(data, 'createRelease');
+          const draft = optionalBoolean(data, 'draft');
+          const prerelease = optionalBoolean(data, 'prerelease');
+          if (data.target !== undefined && (!gitRefName(data.target))) throw new RemoteError('INVALID_CONFIG', 'Release "target" must be a branch name or commit SHA.');
+          if (data.releaseName !== undefined) textValue(data.releaseName, 'Release name', 256);
+          if (createRelease !== true && (data.target !== undefined || data.releaseName !== undefined || draft !== undefined || prerelease !== undefined)) {
+            throw new RemoteError('INVALID_CONFIG', '"target", "releaseName", "draft" and "prerelease" apply only when Remote MCP creates the release; set "createRelease": true or remove them.');
+          }
+          return Object.freeze({ type: 'github', deploy: 'release', owner: data.owner, repo: data.repo, tag: data.tag, ...shared,
+            ...(createRelease === undefined ? {} : { createRelease }),
+            ...(data.target === undefined ? {} : { target: data.target as string }),
+            ...(data.releaseName === undefined ? {} : { releaseName: data.releaseName as string }),
+            ...(draft === undefined ? {} : { draft }),
+            ...(prerelease === undefined ? {} : { prerelease }),
+          });
+        }
+        textValue(data.branch, 'GitHub branch', 255);
+        if (!gitRefName(data.branch)) throw new RemoteError('INVALID_CONFIG', 'GitHub branch must be a valid explicit branch name.');
+        if (data.prefix !== undefined && typeof data.prefix !== 'string') throw new RemoteError('INVALID_CONFIG', 'Remote prefix must be text.');
+        return Object.freeze({ type: 'github', owner: data.owner, repo: data.repo, branch: data.branch, ...shared,
+          ...(data.deploy === undefined ? {} : { deploy: 'branch' as const }),
+          ...(data.prefix === undefined ? {} : { prefix: normalizeRemotePrefix(data.prefix) }),
         });
       }
       default: throw new RemoteError('INVALID_CONFIG', 'Remote type must be ftp, sftp, s3 or github.');
@@ -272,9 +397,11 @@ function overlaps(first: string, second: string): boolean {
 /** Validates the whole stored document before environment overrides can be applied. */
 export async function validateConfigDocument(value: unknown, dataDirectory: string): Promise<ConfigDocument> {
   const data = recordValue(value, 'The configuration file');
-  strictFields(data, [...Object.keys(configFields), 'remotes', 'projects'], 'configuration');
+  strictFields(data, [...Object.keys(configFields), 'githubCliPath', 'remotes', 'projects'], 'configuration');
   const fileEnv: NodeJS.ProcessEnv = {};
   const scalar: Record<string, boolean | number> = {};
+  let githubCliPath: string | undefined;
+  if (data.githubCliPath !== undefined) githubCliPath = absoluteLocalPath(data.githubCliPath, 'githubCliPath');
   for (const [key, value] of Object.entries(data)) {
     if (!Object.hasOwn(configFields, key) || key === 'roots') continue;
     if (key === 'allowWrite' || key === 'allowExec') {
@@ -325,6 +452,7 @@ export async function validateConfigDocument(value: unknown, dataDirectory: stri
     }
   }
   return Object.freeze({ ...scalar, ...(roots === undefined ? {} : { roots: Object.freeze(roots) }),
+    ...(githubCliPath === undefined ? {} : { githubCliPath }),
     remotes: Object.freeze(remotes), projects: Object.freeze(projects),
   });
 }
@@ -353,13 +481,18 @@ export async function loadStartupConfig(
       if (document.roots?.length) fileEnv.REMOTE_MCP_ROOTS = JSON.stringify(document.roots);
     } else fileEnv[configFields[key]!] = String(value);
   }
-  const config = await loadConfig({ ...fileEnv, ...env, REMOTE_MCP_HOME: dataDirectory, REMOTE_MCP_CONFIG: configFile });
+  const homeDir = options.homeDir ?? os.homedir();
+  const config = await loadConfig({ ...fileEnv, ...env, REMOTE_MCP_HOME: dataDirectory, REMOTE_MCP_CONFIG: configFile }, process.cwd(), homeDir);
   const projects = document.projects ?? config.projects;
+  const remotes = document.remotes ?? config.remotes;
+  // Operator-named SSH private keys are credentials too: file tools and sync must never expose them.
+  const keyFiles = Object.values(remotes).flatMap(remote => remote.type === 'sftp' && remote.privateKeyPath !== undefined ? [resolvePrivateKeyPath(remote.privateKeyPath, { homeDir })] : []);
+  const sensitivePaths = keyFiles.length === 0 ? config.sensitivePaths : await sensitiveLocations(dataDirectory, env, homeDir, keyFiles);
   const roots = Object.freeze([...new Set([...config.roots, ...Object.values(projects).map(project => project.localPath)])]);
   const installationRoot = options.installationRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const protectedPaths = Object.freeze([...new Set([
-    ...config.sensitivePaths, configFile, await canonicalPotentialPath(configFile),
+    ...sensitivePaths, configFile, await canonicalPotentialPath(configFile),
     path.resolve(installationRoot), await canonicalPotentialPath(path.resolve(installationRoot)),
   ])]);
-  return Object.freeze({ ...config, roots, configFile, protectedPaths, remotes: document.remotes ?? config.remotes, projects });
+  return Object.freeze({ ...config, roots, configFile, protectedPaths, sensitivePaths, githubCliPath: document.githubCliPath ?? null, remotes, projects });
 }

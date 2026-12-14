@@ -4,6 +4,7 @@ import { Readable, Writable } from 'node:stream';
 import path from 'node:path';
 import { isIP } from 'node:net';
 import { abortError, RemoteError } from '../errors.js';
+import { identityDigest } from './identity.js';
 import { validateRemotePath, validateRemoteRoot } from './paths.js';
 import type {
   CommitOptions, CommitResult, FTPCredential, FTPDefinition, RemoteEntry,
@@ -48,7 +49,7 @@ class FtpRemote implements RemoteFileSystem {
   private interrupt: ((reason: RemoteError) => void) | undefined;
   private progress: { writtenPaths: string[]; uncertainPath?: string } | undefined;
 
-  constructor(private readonly client: Client, private readonly root: string, private readonly limits: RemoteLimits) {
+  constructor(private readonly client: Client, private readonly root: string, private readonly limits: RemoteLimits, readonly identity: string) {
     client.ftp.verbose = false;
   }
 
@@ -318,7 +319,7 @@ export async function connectFtp(
     allowSeparateTransferHost: false,
     maxListingBytes: Math.min(16 * 1024 * 1024, Math.max(65_536, limits.maxFiles * 4096)),
   });
-  const remote = new FtpRemote(client, root, limits);
+  const remote = new FtpRemote(client, root, limits, `ftp:${definition.secure === false ? 'plain' : definition.secure === 'implicit' ? 'implicit-tls' : 'explicit-tls'}:${identityDigest('ftp', credential.username, credential.password)}`);
   try { await remote.initialize(definition, credential); return remote; }
   catch (error) { await remote.close(); throw error; }
 }

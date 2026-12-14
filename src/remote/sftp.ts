@@ -1,22 +1,190 @@
-import { Client, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper, type Stats } from 'ssh2';
+import { NodeSSH, type Config } from 'node-ssh';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { abortError, errorCode, RemoteError } from '../errors.js';
+import { verifyWindowsKeyFile } from '../profile-store.js';
+import { identityDigest } from './identity.js';
 import { validateRemotePath, validateRemoteRoot } from './paths.js';
+import { resolvePrivateKeyPath } from './ssh-key-path.js';
 import type {
   CommitOptions, CommitResult, RemoteEntry, RemoteFileSystem, RemoteLimits,
   RemoteListing, RemoteRead, RemoteWrite, SFTPCredential, SFTPDefinition,
 } from './types.js';
 
+/** The SFTP channel node-ssh opens; only the operations below are used. */
+type SftpChannel = Awaited<ReturnType<NodeSSH['requestSFTP']>>;
+
+/** The attributes this adapter reads from SFTP stat and directory replies. */
+interface SftpAttributes {
+  readonly size: number;
+  readonly mode: number;
+  readonly mtime: number;
+  isFile(): boolean;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+interface SftpDirectoryEntry { readonly filename: string; readonly longname: string; readonly attrs: SftpAttributes }
+
+/** The node-ssh surface this adapter uses. Tests substitute an in-process double; MCP callers cannot select one. */
+export interface SshSession {
+  readonly connection: { on(event: 'error' | 'close', listener: (failure?: { level?: unknown }) => void): unknown; destroy(): unknown } | null;
+  connect(config: Config): Promise<unknown>;
+  requestSFTP(): Promise<SftpChannel>;
+  dispose(): void;
+}
+
 /** Test injection remains inside the process; callers cannot select it through MCP. */
-export interface SftpDependencies { readonly createClient?: () => Client }
+export interface SftpDependencies {
+  readonly createSession?: () => SshSession;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly homeDir?: string;
+  readonly verifyWindowsKeyFile?: (file: string) => Promise<void>;
+}
 
 function revision(data: Buffer): string { return `sha256:${createHash('sha256').update(data).digest('hex')}`; }
 function missing(error: unknown): boolean { return errorCode(error) === '2'; }
 
-function connectionConfig(definition: SFTPDefinition, credential: SFTPCredential, limits: RemoteLimits): ConnectConfig {
+const WINDOWS_OPENSSH_AGENT = '\\\\.\\pipe\\openssh-ssh-agent';
+const MAX_PRIVATE_KEY_FILE_BYTES = 65_536;
+
+type Method = 'password' | 'private key' | 'SSH agent' | 'private key file';
+
+/** Exactly one explicit method; ssh2 (under node-ssh) never tries another, so authentication never silently changes identity. */
+interface Authentication {
+  readonly options: Pick<Config, 'username' | 'password' | 'privateKey' | 'passphrase' | 'agent' | 'authHandler'>;
+  readonly identity: string;
+  readonly method: Method;
+  readonly wipe?: Buffer;
+}
+
+function validUsername(username: unknown): asserts username is string {
+  if (typeof username !== 'string' || !username || username.length > 256 || /[\u0000-\u001f\u007f]/u.test(username)) {
+    throw new RemoteError('INVALID_CONFIG', 'The SFTP username has an invalid format.');
+  }
+}
+
+/**
+ * Reports whether an OpenSSH, PEM, PKCS#8 or PuTTY private key is passphrase-protected, without decoding key
+ * material: only the fixed header of an OpenSSH key (magic and cipher name) is decoded.
+ */
+export function encryptedPrivateKey(key: Buffer): boolean {
+  if (key.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----') || key.includes('Proc-Type: 4,ENCRYPTED')) return true;
+  const ppk = key.indexOf('Encryption: ');
+  if (key.includes('PuTTY-User-Key-File-') && ppk >= 0) return !key.subarray(ppk, ppk + 16).equals(Buffer.from('Encryption: none'));
+  const begin = Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----');
+  const start = key.indexOf(begin);
+  if (start < 0) return false;
+  const header: number[] = [];
+  for (let index = start + begin.length; index < key.length && header.length < 128; index++) {
+    const byte = key[index]!;
+    if (byte === 0x2d) break;
+    if (!(byte === 0x0a || byte === 0x0d || byte === 0x20 || byte === 0x09)) header.push(byte);
+  }
+  const decoded = Buffer.from(Buffer.from(header.slice(0, header.length - (header.length % 4))).toString('latin1'), 'base64');
+  const magic = Buffer.from('openssh-key-v1\0', 'latin1');
+  if (decoded.length < magic.length + 4 || !decoded.subarray(0, magic.length).equals(magic)) return false;
+  const length = decoded.readUInt32BE(magic.length);
+  return decoded.subarray(magic.length + 4, magic.length + 4 + length).toString('latin1') !== 'none';
+}
+
+function credentialAuthentication(credential: SFTPCredential | undefined): Authentication {
+  if (credential?.type !== 'sftp') throw new RemoteError('INVALID_CONFIG', 'SFTP credential authentication requires a saved sftp credential.');
+  validUsername(credential.username);
+  const hasPassword = typeof credential.password === 'string' && credential.password.length > 0;
+  const hasKey = typeof credential.privateKey === 'string' && credential.privateKey.length > 0;
+  if (hasPassword === hasKey || (credential.passphrase !== undefined && !hasKey) ||
+      (credential.password?.length ?? 0) > 8192 || (credential.privateKey?.length ?? 0) > 65_536 || (credential.passphrase?.length ?? 0) > 8192) {
+    throw new RemoteError('INVALID_CONFIG', 'Use exactly one SFTP password or private key, with a passphrase only for a private key.');
+  }
+  if (hasPassword) {
+    return { options: { username: credential.username, password: credential.password!, authHandler: ['password'] },
+      identity: `password:${identityDigest('sftp-password', credential.username, credential.password!)}`, method: 'password' };
+  }
+  const key = Buffer.from(credential.privateKey!, 'utf8');
+  if (credential.passphrase === undefined && encryptedPrivateKey(key)) {
+    key.fill(0);
+    throw new RemoteError('INVALID_CONFIG', 'The saved SFTP private key is encrypted and its passphrase is missing or wrong.');
+  }
+  return {
+    options: { username: credential.username, privateKey: key, ...(credential.passphrase === undefined ? {} : { passphrase: credential.passphrase }), authHandler: ['publickey'] },
+    identity: `key:${identityDigest('sftp-key', credential.username, key)}`, method: 'private key', wipe: key,
+  };
+}
+
+async function agentAuthentication(definition: SFTPDefinition, dependencies: SftpDependencies): Promise<Authentication> {
+  validUsername(definition.username);
+  const platform = dependencies.platform ?? process.platform;
+  const env = dependencies.env ?? process.env;
+  const socket = definition.agentSocket ?? (platform === 'win32' ? WINDOWS_OPENSSH_AGENT : env.SSH_AUTH_SOCK);
+  if (socket === undefined || socket === '') {
+    throw new RemoteError('NOT_SUPPORTED', 'SFTP is configured for SSH agent authentication, but SSH_AUTH_SOCK is not set for the Remote MCP process. Start an SSH agent in the environment that launches Remote MCP, or configure agentSocket explicitly.');
+  }
+  if (platform === 'win32') {
+    if (socket !== 'pageant' && !/^\\\\[.?]\\pipe\\[^\\/:*?"<>|]{1,256}$/u.test(socket)) {
+      throw new RemoteError('INVALID_CONFIG', 'On Windows, agentSocket must be a named pipe such as \\\\.\\pipe\\openssh-ssh-agent, or "pageant".');
+    }
+  } else {
+    if (!path.isAbsolute(socket) || socket.includes('\0')) throw new RemoteError('INVALID_CONFIG', 'The SSH agent socket must be an absolute path ("pageant" is available on Windows only).');
+    const info = await lstat(socket).catch(() => undefined);
+    if (!info?.isSocket()) throw new RemoteError('NOT_SUPPORTED', 'The SSH agent socket does not exist or is not a socket. Start the agent (or unlock the desktop session that provides it) and retry.');
+    if (info.uid !== process.getuid?.()) throw new RemoteError('ACCESS_DENIED', 'The SSH agent socket belongs to another user and is not used.');
+  }
+  return { options: { username: definition.username, agent: socket, authHandler: ['agent'] },
+    identity: `agent:${definition.username}:${identityDigest('sftp-agent', socket)}`, method: 'SSH agent' };
+}
+
+/**
+ * Reads an operator-named private key with OpenSSH's rules: a regular, singly linked file owned by this user and closed
+ * to group and others (on Windows: owned by and granted only to this user, SYSTEM or Administrators). The file is read
+ * once through a descriptor checked against the inspected file, then handed to node-ssh as bytes, so a path swapped
+ * after the checks is never followed. Passphrase-protected files belong in an SSH agent.
+ */
+async function privateKeyFileAuthentication(definition: SFTPDefinition, dependencies: SftpDependencies): Promise<Authentication> {
+  validUsername(definition.username);
+  const platform = dependencies.platform ?? process.platform;
+  const file = resolvePrivateKeyPath(definition.privateKeyPath, { platform, ...(dependencies.homeDir ? { homeDir: dependencies.homeDir } : {}) });
+  let info;
+  try { info = await lstat(file); }
+  catch { throw new RemoteError('INVALID_CONFIG', 'The configured SSH private key file does not exist or cannot be inspected.'); }
+  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1) throw new RemoteError('ACCESS_DENIED', 'The SSH private key file must be a regular, singly linked file, not a symbolic link.');
+  if (info.size > MAX_PRIVATE_KEY_FILE_BYTES) throw new RemoteError('LIMIT_EXCEEDED', 'The SSH private key file is larger than any supported private key.');
+  if (platform === 'win32') await (dependencies.verifyWindowsKeyFile ?? verifyWindowsKeyFile)(file);
+  else if (info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+    throw new RemoteError('ACCESS_DENIED', 'The SSH private key file must be owned by this user and not accessible by group or others (chmod 600), as OpenSSH requires.');
+  }
+  const handle = await open(file, constants.O_RDONLY | (platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)));
+  let data: Buffer;
+  try {
+    const opened = await handle.stat();
+    if (opened.ino !== info.ino || opened.dev !== info.dev || !opened.isFile()) throw new RemoteError('CONFLICT', 'The SSH private key file changed while it was opened.');
+    data = Buffer.alloc(Math.min(opened.size, MAX_PRIVATE_KEY_FILE_BYTES));
+    const { bytesRead } = await handle.read(data, 0, data.length, 0);
+    data = data.subarray(0, bytesRead);
+  } finally { await handle.close(); }
+  if (encryptedPrivateKey(data)) {
+    data.fill(0);
+    throw new RemoteError('NOT_SUPPORTED', 'The SSH private key file is passphrase-protected. Add it to your SSH agent (ssh-add, or your OS keychain integration) and use auth "agent"; Remote MCP does not keep copies of passphrases for keys OpenSSH manages.');
+  }
+  return { options: { username: definition.username, privateKey: data, authHandler: ['publickey'] },
+    identity: `private-key-path:${definition.username}:${identityDigest('sftp-private-key-path', file, data)}`, method: 'private key file', wipe: data };
+}
+
+async function authentication(definition: SFTPDefinition, credential: SFTPCredential | undefined, dependencies: SftpDependencies): Promise<Authentication> {
+  switch (definition.auth ?? 'credential') {
+    case 'credential': return credentialAuthentication(credential);
+    case 'agent': return agentAuthentication(definition, dependencies);
+    case 'privateKeyPath': return privateKeyFileAuthentication(definition, dependencies);
+    default: throw new RemoteError('INVALID_CONFIG', 'SFTP auth must be credential, agent or privateKeyPath.');
+  }
+}
+
+function connectionConfig(definition: SFTPDefinition, auth: Authentication, limits: RemoteLimits): Config {
   validateRemoteRoot(definition.root);
-  if (definition.type !== 'sftp' || credential.type !== 'sftp' ||
+  if (definition.type !== 'sftp' ||
       typeof definition.host !== 'string' || !definition.host || /[\s/\\@\u0000-\u001f]/u.test(definition.host) ||
       (definition.port !== undefined && (!Number.isInteger(definition.port) || definition.port < 1 || definition.port > 65535))) {
     throw new RemoteError('INVALID_CONFIG', 'The SFTP host, port, or credential type is invalid.');
@@ -24,32 +192,27 @@ function connectionConfig(definition: SFTPDefinition, credential: SFTPCredential
   if (Object.values(limits).some((value) => !Number.isSafeInteger(value) || value <= 0)) {
     throw new RemoteError('INVALID_CONFIG', 'Remote resource limits must be positive integers.');
   }
+  return {
+    host: definition.host,
+    port: definition.port ?? 22,
+    ...auth.options,
+    hostVerifier: hostVerifier(definition),
+    readyTimeout: limits.timeoutMs,
+    keepaliveInterval: Math.min(15_000, limits.timeoutMs),
+    keepaliveCountMax: 2,
+    tryKeyboard: false,
+    agentForward: false,
+  };
+}
+
+/** Strict pinning: only the configured SHA-256 host-key fingerprint is accepted; unknown keys are never trusted. */
+function hostVerifier(definition: SFTPDefinition): (key: Buffer) => boolean {
   const encoded = typeof definition.hostKeySha256 === 'string' && definition.hostKeySha256.startsWith('SHA256:') ? definition.hostKeySha256.slice(7) : '';
   const pin = Buffer.from(encoded, 'base64');
   if (!/^[A-Za-z0-9+/]{43}=?$/u.test(encoded) || pin.length !== 32 || pin.toString('base64').replace(/=$/u, '') !== encoded.replace(/=$/u, '')) {
     throw new RemoteError('INVALID_CONFIG', 'SFTP requires a pinned OpenSSH SHA256:<base64> host-key fingerprint.');
   }
-  if (typeof credential.username !== 'string' || !credential.username || credential.username.length > 256 || /[\u0000-\u001f]/u.test(credential.username)) {
-    throw new RemoteError('INVALID_CONFIG', 'The SFTP username has an invalid format.');
-  }
-  const hasPassword = typeof credential.password === 'string' && credential.password.length > 0;
-  const hasKey = typeof credential.privateKey === 'string' && credential.privateKey.length > 0;
-  if (hasPassword === hasKey || (credential.passphrase !== undefined && !hasKey) ||
-      (credential.password?.length ?? 0) > 8192 || (credential.privateKey?.length ?? 0) > 65_536 || (credential.passphrase?.length ?? 0) > 8192) {
-    throw new RemoteError('INVALID_CONFIG', 'Use exactly one SFTP password or private key, with a passphrase only for a private key.');
-  }
-  return {
-    host: definition.host,
-    port: definition.port ?? 22,
-    username: credential.username,
-    ...(hasPassword ? { password: credential.password! } : { privateKey: credential.privateKey! }),
-    ...(credential.passphrase === undefined ? {} : { passphrase: credential.passphrase }),
-    hostVerifier: (key: Buffer): boolean => timingSafeEqual(createHash('sha256').update(key).digest(), pin),
-    readyTimeout: limits.timeoutMs,
-    keepaliveInterval: Math.min(15_000, limits.timeoutMs),
-    keepaliveCountMax: 2,
-    tryKeyboard: false,
-  };
+  return (key: Buffer): boolean => timingSafeEqual(createHash('sha256').update(key).digest(), pin);
 }
 
 class SftpRemote implements RemoteFileSystem {
@@ -57,14 +220,33 @@ class SftpRemote implements RemoteFileSystem {
   readonly capabilities = Object.freeze({ conditionalWrites: false, atomicBatch: false });
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
-  private channel: SFTPWrapper | undefined;
+  private channel: SftpChannel | undefined;
   private interrupt: ((reason: RemoteError) => void) | undefined;
   private progress: { writtenPaths: string[]; uncertainPath?: string } | undefined;
+  private connected = false;
 
-  constructor(private readonly client: Client, private readonly root: string, private readonly limits: RemoteLimits) {
-    // Retain an error listener for the entire transport lifetime, including idle periods.
-    client.on('error', () => this.stop(new RemoteError('IO_ERROR', 'The SSH connection failed. Server details were omitted.')));
-    client.on('close', () => this.stop(new RemoteError('IO_ERROR', 'The SSH connection closed before the operation completed.')));
+  constructor(private readonly session: SshSession, private readonly root: string, private readonly limits: RemoteLimits, readonly identity: string, private readonly method: Method) {}
+
+  /** ssh2 (under node-ssh) labels connection failures by level; the server's own text is never exposed. */
+  private failure(failure?: unknown): RemoteError {
+    const level = (failure as { level?: unknown } | undefined)?.level;
+    const text = failure instanceof Error ? failure.message : '';
+    // ssh2 parses the key before opening a socket; its message names the problem, never key material.
+    if (/^Cannot parse privateKey|^privateKey value does not contain/u.test(text)) {
+      const encrypted = /encrypt|passphrase|decrypt/iu.test(text);
+      if (this.method === 'private key') {
+        return new RemoteError('INVALID_CONFIG', encrypted ? 'The saved SFTP private key is encrypted and its passphrase is missing or wrong.'
+          : 'The saved SFTP private key is not a supported OpenSSH, PEM or PuTTY private key.');
+      }
+      return new RemoteError('INVALID_CONFIG', 'The SSH private key file is not a supported OpenSSH, PEM or PuTTY private key.');
+    }
+    if (this.connected) return new RemoteError('IO_ERROR', 'The SSH connection failed. Server details were omitted.');
+    if (level === 'client-authentication') {
+      return new RemoteError('ACCESS_DENIED', `SFTP authentication with the configured ${this.method} failed. Check the username and that the server accepts this identity.`);
+    }
+    return new RemoteError('IO_ERROR', level === 'client-timeout' ? 'The SFTP connection timed out before authentication.'
+      : level === 'client-dns' || level === 'client-socket' ? 'Could not connect to the SFTP server. Check its host, port and network access.'
+        : 'SFTP authentication or host-key verification failed.');
   }
 
   private stop(reason: RemoteError): void {
@@ -74,14 +256,19 @@ class SftpRemote implements RemoteFileSystem {
     this.closed = true;
     if (this.progress) Object.assign(reason, { writtenPaths: [...this.progress.writtenPaths], ...(this.progress.uncertainPath ? { uncertainPath: this.progress.uncertainPath } : {}) });
     interrupt?.(reason);
-    if (!alreadyClosed) this.client.destroy();
+    if (!alreadyClosed) {
+      // Cancellation and failures end the transport at once; node-ssh's graceful close would wait for the server.
+      const connection = this.session.connection;
+      this.session.dispose();
+      connection?.destroy();
+    }
   }
 
   private check(): void {
     if (this.closed) throw new RemoteError('IO_ERROR', 'The SFTP connection is closed.');
   }
 
-  private get sftp(): SFTPWrapper {
+  private get sftp(): SftpChannel {
     this.check();
     if (!this.channel) throw new RemoteError('IO_ERROR', 'The SFTP channel is unavailable.');
     return this.channel;
@@ -135,33 +322,26 @@ class SftpRemote implements RemoteFileSystem {
     return result;
   }
 
-  async initialize(config: ConnectConfig): Promise<void> {
+  async initialize(config: Config): Promise<void> {
     await this.run(async () => {
-      await new Promise<void>((resolve, reject) => {
-        const ready = () => { cleanup(); resolve(); };
-        // ssh2 labels connection failures by level; the server's own text is never exposed.
-        const error = (failure?: { level?: unknown }) => {
-          cleanup();
-          const level = failure?.level;
-          reject(new RemoteError('IO_ERROR', level === 'client-authentication' ? 'SFTP authentication failed. Check the saved credential.'
-            : level === 'client-timeout' ? 'The SFTP connection timed out before authentication.'
-              : level === 'client-dns' || level === 'client-socket' ? 'Could not connect to the SFTP server. Check its host, port and network access.'
-                : 'SFTP authentication or host-key verification failed.'));
-        };
-        const cleanup = () => { this.client.removeListener('ready', ready); this.client.removeListener('error', error); this.client.removeListener('close', error); };
-        this.client.once('ready', ready);
-        this.client.once('error', error);
-        this.client.once('close', error);
-        try { this.client.connect(config); } catch { error(); }
-      });
-      this.channel = await this.request<SFTPWrapper>((callback) => this.client.sftp(callback));
+      try { await this.session.connect(config); }
+      catch (error) { throw this.failure(error); }
+      const connection = this.session.connection;
+      if (this.closed || !connection) throw new RemoteError('IO_ERROR', 'The SSH connection closed before SFTP started.');
+      this.connected = true;
+      // Retain listeners for the whole transport lifetime, including idle periods (node-ssh keeps its own too).
+      connection.on('error', (failure) => this.stop(this.failure(failure)));
+      connection.on('close', () => this.stop(new RemoteError('IO_ERROR', 'The SSH connection closed before the operation completed.')));
+      try { this.channel = await this.session.requestSFTP(); }
+      catch { throw new RemoteError('IO_ERROR', 'The SSH server did not start an SFTP session. Check that the SFTP subsystem is enabled for this account.'); }
+      this.check();
       this.channel.on('error', () => this.stop(new RemoteError('IO_ERROR', 'The SFTP channel failed.')));
       await this.directory(this.root, false);
     });
   }
 
-  private async metadata(absolute: string): Promise<Stats | undefined> {
-    try { return await this.request<Stats>((callback) => this.sftp.lstat(absolute, callback)); }
+  private async metadata(absolute: string): Promise<SftpAttributes | undefined> {
+    try { return await this.request<SftpAttributes>((callback) => this.sftp.lstat(absolute, callback)); }
     catch (error) { if (missing(error)) return undefined; throw error; }
   }
 
@@ -191,7 +371,7 @@ class SftpRemote implements RemoteFileSystem {
 
   private absolute(relative: string): string { return path.posix.join(this.root, validateRemotePath(relative)); }
 
-  private async inspect(relative: string, createParents = false): Promise<Stats | undefined> {
+  private async inspect(relative: string, createParents = false): Promise<SftpAttributes | undefined> {
     const absolute = this.absolute(relative);
     await this.directory(path.posix.dirname(absolute), createParents);
     const info = await this.metadata(absolute);
@@ -218,7 +398,7 @@ class SftpRemote implements RemoteFileSystem {
     this.validateSize(info.size);
     const handle = await this.request<Buffer>((callback) => this.sftp.open(this.absolute(relative), 'r', callback));
     try {
-      const before = await this.request<Stats>((callback) => this.sftp.fstat(handle, callback));
+      const before = await this.request<SftpAttributes>((callback) => this.sftp.fstat(handle, callback));
       if (!before.isFile()) throw new RemoteError('ACCESS_DENIED', 'The SFTP file type changed during access.');
       this.validateSize(before.size);
       const buffer = Buffer.alloc(Math.min(this.limits.maxFileBytes, this.limits.maxTotalBytes) + 1);
@@ -234,7 +414,7 @@ class SftpRemote implements RemoteFileSystem {
         used += count;
       }
       this.validateSize(used);
-      const after = await this.request<Stats>((callback) => this.sftp.fstat(handle, callback));
+      const after = await this.request<SftpAttributes>((callback) => this.sftp.fstat(handle, callback));
       if (before.size !== after.size || used !== after.size || before.mtime !== after.mtime) throw new RemoteError('CONFLICT', 'The SFTP file changed during the read.');
       const data = Buffer.from(buffer.subarray(0, used));
       return { data, revision: revision(data) };
@@ -246,16 +426,16 @@ class SftpRemote implements RemoteFileSystem {
     return this.run(() => this.readFile(relative), signal);
   }
 
-  private async entries(directory: string): Promise<FileEntryWithStats[]> {
+  private async entries(directory: string): Promise<SftpDirectoryEntry[]> {
     const handle = await this.request<Buffer>((callback) => this.sftp.opendir(directory, callback));
-    const entries: FileEntryWithStats[] = [];
+    const entries: SftpDirectoryEntry[] = [];
     const names = new Set<string>();
     let listingBytes = 0;
     let emptyBatches = 0;
     try {
       for (;;) {
         // Passing a handle prevents ssh2 from accumulating the whole directory internally.
-        const batch = await this.request<FileEntryWithStats[] | false>((callback) => {
+        const batch = await this.request<SftpDirectoryEntry[] | false>((callback) => {
           this.sftp.readdir(handle, (error, list) => {
             if (errorCode(error) === '1') callback(undefined, false); else callback(error, list);
           });
@@ -317,7 +497,7 @@ class SftpRemote implements RemoteFileSystem {
     }, signal);
   }
 
-  private async verify(change: RemoteWrite, createParents: boolean): Promise<Stats | undefined> {
+  private async verify(change: RemoteWrite, createParents: boolean): Promise<SftpAttributes | undefined> {
     const current = await this.inspect(change.path, createParents);
     if (change.expectedRevision === null) {
       if (current) throw new RemoteError('CONFLICT', 'An SFTP create destination already exists.');
@@ -400,11 +580,15 @@ class SftpRemote implements RemoteFileSystem {
 }
 
 export async function connectSftp(
-  definition: SFTPDefinition, credential: SFTPCredential, limits: RemoteLimits, dependencies: SftpDependencies = {},
+  definition: SFTPDefinition, credential: SFTPCredential | undefined, limits: RemoteLimits, dependencies: SftpDependencies = {},
 ): Promise<RemoteFileSystem> {
-  const config = connectionConfig(definition, credential, limits);
-  const client = dependencies.createClient?.() ?? new Client();
-  const remote = new SftpRemote(client, validateRemoteRoot(definition.root), limits);
-  try { await remote.initialize(config); return remote; }
-  catch (error) { await remote.close(); throw error; }
+  hostVerifier(definition);
+  const auth = await authentication(definition, credential, dependencies);
+  try {
+    const config = connectionConfig(definition, auth, limits);
+    const session: SshSession = dependencies.createSession?.() ?? new NodeSSH();
+    const remote = new SftpRemote(session, validateRemoteRoot(definition.root), limits, `sftp:${auth.identity}`, auth.method);
+    try { await remote.initialize(config); return remote; }
+    catch (error) { await remote.close(); throw error; }
+  } finally { auth.wipe?.fill(0); }
 }

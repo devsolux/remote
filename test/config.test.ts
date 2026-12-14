@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, loadStartupConfig, validateConfigDocument, validateRemoteDefinition } from '../src/config.js';
+import { credentialLocations, loadConfig, loadStartupConfig, validateConfigDocument, validateRemoteDefinition } from '../src/config.js';
+import { PathPolicy } from '../src/path-policy.js';
 import { RemoteError } from '../src/errors.js';
 import { resolveProfilePaths, writePrivateJson } from '../src/profile-store.js';
 
@@ -74,12 +75,12 @@ test('stable operator config, explicit overrides, and protected paths', async t 
   await assert.rejects(loadStartupConfig({}, { configPath: 'relative.json' }), /absolute/);
 });
 
-test('home and explicit config locations are stable and legacy locations are not imported', async t => {
+test('home and explicit config locations are stable; nothing outside the home is read', async t => {
   const base = await mkdtemp(path.join(fixtureRoot, 'remote-home-'));
   t.after(() => rm(base, { recursive: true, force: true }));
-  const legacy = path.join(base, '.config', 'remote-mcp', 'config.json');
-  await mkdir(path.dirname(legacy), { recursive: true });
-  await writeFile(legacy, JSON.stringify({ roots: [base], allowWrite: true, allowExec: true }));
+  const elsewhere = path.join(base, '.config', 'remote', 'config.json');
+  await mkdir(path.dirname(elsewhere), { recursive: true });
+  await writeFile(elsewhere, JSON.stringify({ roots: [base], allowWrite: true, allowExec: true }));
   const fresh = await loadStartupConfig({}, { homeDir: base });
   assert.deepEqual(fresh.roots, []);
   assert.equal(fresh.allowWrite, false);
@@ -98,7 +99,7 @@ test('home and explicit config locations are stable and legacy locations are not
   assert.equal(overridden.maxSyncFiles, 20);
   assert.throws(() => resolveProfilePaths({ REMOTE_MCP_HOME: custom, REMOTE_MCP_CONFIG: path.join(base, 'elsewhere', 'config.json') }), /inside REMOTE_MCP_HOME/);
   assert.equal(resolveProfilePaths({ REMOTE_MCP_HOME: custom }).configFile, path.join(custom, 'config.json'));
-  assert.throws(() => resolveProfilePaths({}, { configPath: path.join(custom, 'credentials.json') }), /reserved private storage name/);
+  assert.throws(() => resolveProfilePaths({}, { configPath: path.join(custom, 'credentials.vault.json') }), /reserved private storage name/);
 });
 
 test('project definitions approve canonical roots once and are deeply immutable', async t => {
@@ -166,4 +167,68 @@ test('a file cannot silently become a root', async t => {
   const file = path.join(base, 'file.txt');
   await writeFile(file, 'content');
   await assert.rejects(loadConfig({ REMOTE_MCP_ROOTS: JSON.stringify([file]) }), /directory/);
+});
+
+test('authentication settings are explicit, exclusive and free of secrets', async () => {
+  const fingerprint = `SHA256:${Buffer.alloc(32, 1).toString('base64')}`;
+  const sftp = { type: 'sftp', host: 'example.test', root: '/', hostKeySha256: fingerprint };
+  const absoluteKey = process.platform === 'win32' ? 'C:\\keys\\id_ed25519' : '/home/user/.ssh/id_ed25519';
+  assert.equal(validateRemoteDefinition({ ...sftp, auth: 'agent', username: 'deploy' }).type, 'sftp');
+  assert.equal(validateRemoteDefinition({ ...sftp, auth: 'agent', username: 'deploy', agentSocket: process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : '/run/user/1000/agent.sock' }).type, 'sftp');
+  assert.equal(validateRemoteDefinition({ ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: absoluteKey }).type, 'sftp');
+  // ~/ stays as written in the configuration, so the same file works for the same user on another machine.
+  assert.equal((validateRemoteDefinition({ ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: '~/.ssh/id_ed25519' }) as { privateKeyPath?: string }).privateKeyPath, '~/.ssh/id_ed25519');
+  assert.equal(validateRemoteDefinition({ ...sftp, auth: 'agent', username: 'deploy', agentSocket: 'pageant' }).type, 'sftp');
+  assert.equal(validateRemoteDefinition({ type: 's3', bucket: 'example-bucket', region: 'us-east-1', awsProfile: 'deploy' }).type, 's3');
+  assert.equal(validateRemoteDefinition({ type: 's3', bucket: 'example-bucket', region: 'us-east-1', awsProfile: 'deploy', endpoint: 'https://s3.us-east-1.amazonaws.com' }).type, 's3');
+  // gh's own login needs no credential reference; the HTTP API and non-gh endpoints do.
+  assert.equal(validateRemoteDefinition({ type: 'github', owner: 'example', repo: 'project', branch: 'main' }).type, 'github');
+  assert.equal(validateRemoteDefinition({ type: 'github', owner: 'example', repo: 'project', branch: 'main', transport: 'cli', apiUrl: 'https://ghe.example.test/api/v3' }).type, 'github');
+  for (const value of [
+    { ...sftp },
+    { ...sftp, auth: 'agent' },
+    { ...sftp, auth: 'agent', username: 'deploy', credential: 'one' },
+    { ...sftp, credential: 'one', username: 'deploy' },
+    { ...sftp, credential: 'one', privateKeyPath: absoluteKey },
+    { ...sftp, auth: 'agent', username: 'deploy', agentSocket: 'relative.sock' },
+    { ...sftp, auth: 'privateKeyPath', username: 'deploy' },
+    { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: 'id_ed25519' },
+    { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: '~root/.ssh/id_ed25519' },
+    { ...sftp, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: absoluteKey, agentSocket: '/tmp/agent.sock' },
+    { ...sftp, auth: 'password', credential: 'one' },
+    { ...sftp, auth: 'agent', username: 'deploy', passphrase: 'never-in-config' },
+    { type: 's3', bucket: 'example-bucket', region: 'us-east-1' },
+    { type: 's3', bucket: 'example-bucket', region: 'us-east-1', awsProfile: 'deploy', credential: 'one' },
+    { type: 's3', bucket: 'example-bucket', region: 'us-east-1', awsProfile: 'deploy', endpoint: 'https://minio.example.test' },
+    { type: 's3', bucket: 'example-bucket', region: 'us-east-1', awsProfile: '../deploy' },
+    { type: 'github', owner: 'example', repo: 'project', branch: 'main', transport: 'api' },
+    { type: 'github', owner: 'example', repo: 'project', branch: 'main', transport: 'gh' },
+    { type: 'github', owner: 'example', repo: 'project', branch: 'main', apiUrl: 'https://git.example.test:8443/api/v3' },
+    { type: 'github', owner: 'example', repo: 'project', branch: 'main', transport: 'cli', apiUrl: 'https://git.example.test:8443/api/v3', credential: 'one' },
+    { type: 'ftp', host: 'example.test', root: '/' },
+  ]) assert.throws(() => validateRemoteDefinition(value), (error: unknown) => error instanceof RemoteError && error.code === 'INVALID_CONFIG', JSON.stringify(value));
+  await assert.rejects(validateConfigDocument({ githubCliPath: 'gh' }, path.join(fixtureRoot, 'unused-remote-home')), /absolute/);
+});
+
+test('OS, SSH, cloud and GitHub CLI credential locations are protected from MCP file tools', async t => {
+  const home = process.platform === 'win32' ? 'C:\\Users\\test' : '/home/test';
+  const join = process.platform === 'win32' ? path.win32.join : path.posix.join;
+  const locations = credentialLocations({ GH_CONFIG_DIR: join(home, 'custom-gh'), AWS_SHARED_CREDENTIALS_FILE: join(home, 'aws-creds'), APPDATA: join(home, 'AppData', 'Roaming') }, home, process.platform);
+  for (const expected of [join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gh'), join(home, 'custom-gh'), join(home, 'aws-creds'), join(home, '.git-credentials'), join(home, '.netrc')]) {
+    assert(locations.includes(expected), expected);
+  }
+  if (process.platform === 'darwin') assert(locations.includes(join(home, 'Library', 'Keychains')));
+  if (process.platform === 'linux') assert(locations.includes(join(home, '.local', 'share', 'keyrings')));
+  if (process.platform === 'win32') assert(locations.includes(join(home, 'AppData', 'Roaming', 'GitHub CLI')));
+
+  // A root containing the home directory still cannot expose those locations to MCP file tools.
+  const base = await realpath(await mkdtemp(path.join(fixtureRoot, 'remote-credential-locations-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await mkdir(path.join(base, '.ssh'));
+  const config = await loadConfig({ REMOTE_MCP_ROOTS: JSON.stringify([base]), REMOTE_MCP_HOME: path.join(base, 'remote-home') }, base, base);
+  const policy = new PathPolicy(config);
+  assert(policy.isSensitive(path.join(base, '.ssh', 'id_ed25519')));
+  assert(policy.isSensitive(path.join(base, '.config', 'gh', 'hosts.yml')));
+  assert(policy.isSensitive(path.join(base, 'remote-home', 'credentials.vault.json')));
+  assert(!policy.isSensitive(path.join(base, 'src', 'index.ts')));
 });

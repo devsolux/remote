@@ -1,27 +1,21 @@
 import { createHash } from 'node:crypto';
-import metadata from '../../package.json' with { type: 'json' };
-import { abortError, checkCancelled, RemoteError } from '../errors.js';
+import { RemoteError } from '../errors.js';
+import {
+  cliTransport, gitRefName, githubUploadsRoot, GithubSession, httpTransport, MAX_METADATA_BYTES, object, parseJson, safeError, statusError,
+  type GithubTransport, type JsonObject,
+} from './github-api.js';
+import { githubCliHost, locateGithubCli, type GithubCliLocation, type GithubCliPolicy, type GithubHost } from './github-cli.js';
+import { connectGithubRelease } from './github-release.js';
 import { joinRemotePrefix, normalizeRemotePrefix, validateRemotePath } from './paths.js';
-import type { GithubCredential, GithubDefinition, RemoteFileSystem, RemoteLimits, RemoteWrite } from './types.js';
+import type { GithubBranchDefinition, GithubCredential, GithubDefinition, RemoteFileSystem, RemoteLimits, RemoteWrite } from './types.js';
 
-const API_VERSION = '2026-03-10';
-const MAX_METADATA_BYTES = 8 * 1_024 * 1_024;
-type JsonObject = Record<string, unknown>;
+export type { GithubRequest, GithubResponse, GithubTransport } from './github-api.js';
 interface GitFile { path: string; size: number; revision: string; mode: '100644' | '100755' }
 interface Snapshot { head: string; tree: string; files: Map<string, GitFile>; directories: Set<string> }
-
-function object(value: unknown): JsonObject {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new RemoteError('IO_ERROR', 'GitHub returned invalid metadata.');
-  return value as JsonObject;
-}
 
 function sha(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{40}$/i.test(value)) throw new RemoteError('IO_ERROR', 'GitHub returned an invalid Git object revision.');
   return value.toLowerCase();
-}
-
-function safeError(error: unknown): RemoteError {
-  return error instanceof RemoteError ? error : new RemoteError('IO_ERROR', 'The GitHub request failed. Provider details and credentials are not exposed.');
 }
 
 function blobHash(data: Buffer): string {
@@ -32,117 +26,48 @@ function blobHash(data: Buffer): string {
 class GithubFileSystem implements RemoteFileSystem {
   readonly kind = 'github' as const;
   readonly capabilities = Object.freeze({ conditionalWrites: false, atomicBatch: true });
+  readonly identity: string;
   private readonly prefix: string;
   private readonly repositoryPath: string;
   private readonly branchPath: string;
-  private readonly shutdown = new AbortController();
+  private readonly session: GithubSession;
   private snapshot: Snapshot | undefined;
-  private closed = false;
 
   constructor(
-    private readonly definition: GithubDefinition,
-    private readonly credential: GithubCredential,
+    private readonly definition: GithubBranchDefinition,
     private readonly limits: RemoteLimits,
-    private readonly api: URL,
-    private readonly fetcher: typeof fetch,
+    private readonly transport: GithubTransport,
   ) {
     this.prefix = normalizeRemotePrefix(definition.prefix);
     this.repositoryPath = `repos/${encodeURIComponent(definition.owner)}/${encodeURIComponent(definition.repo)}/git/`;
     this.branchPath = `heads/${encodeURIComponent(definition.branch)}`;
+    this.identity = `github:${transport.identity}`;
+    this.session = new GithubSession(transport, limits);
   }
 
-  private async run<T>(external: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.closed) throw new RemoteError('IO_ERROR', 'The remote connection is closed.');
-    checkCancelled(external);
-    const deadline = new AbortController();
-    const signal = AbortSignal.any([deadline.signal, this.shutdown.signal, ...(external ? [external] : [])]);
-    const timer = setTimeout(() => deadline.abort(), this.limits.timeoutMs);
-    let listener: (() => void) | undefined;
-    try {
-      return await Promise.race([
-        operation(signal),
-        new Promise<never>((_, reject) => {
-          listener = () => reject(external?.aborted ? abortError(external, 'The remote operation was cancelled.') : new RemoteError('IO_ERROR', 'The GitHub operation timed out or the connection closed.'));
-          signal.addEventListener('abort', listener, { once: true });
-          if (signal.aborted) listener();
-        }),
-      ]);
-    } catch (error) {
-      if (signal.aborted) throw external?.aborted ? abortError(external, 'The remote operation was cancelled.') : new RemoteError('IO_ERROR', 'The GitHub operation timed out or the connection closed.');
-      throw safeError(error);
-    } finally {
-      clearTimeout(timer);
-      if (listener) signal.removeEventListener('abort', listener);
-    }
+  get transportKind(): 'cli' | 'api' { return this.transport.kind; }
+
+  private run<T>(external: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.session.run(external, operation);
   }
 
-  private async responseBytes(response: Response, maximum: number, signal: AbortSignal): Promise<Buffer> {
-    const advertised = response.headers.get('content-length');
-    if (advertised !== null && (!/^\d+$/.test(advertised) || Number(advertised) > maximum)) {
-      void response.body?.cancel().catch(() => {});
-      throw new RemoteError('LIMIT_EXCEEDED', 'The GitHub response exceeds the configured byte limit.');
-    }
-    if (!response.body) return Buffer.alloc(0);
-    const reader = response.body.getReader();
-    const cancel = () => { void reader.cancel().catch(() => {}); };
-    signal.addEventListener('abort', cancel, { once: true });
-    const chunks: Buffer[] = [];
-    let length = 0;
-    try {
-      for (;;) {
-        checkCancelled(signal);
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        length += chunk.value.byteLength;
-        if (length > maximum) throw new RemoteError('LIMIT_EXCEEDED', 'The GitHub response exceeds the configured byte limit.');
-        chunks.push(Buffer.from(chunk.value));
-      }
-      checkCancelled(signal);
-      return Buffer.concat(chunks, length);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      cancel();
-    }
-  }
-
+  /**
+   * Rate limits are retried a bounded number of times, only for reads and content-addressed object creation, and
+   * never for the branch update, whose outcome must instead be reconciled by a fresh preview.
+   */
   private async request(route: string, signal: AbortSignal, options: {
     method?: 'GET' | 'POST' | 'PATCH'; body?: JsonObject; raw?: boolean; existingBranch?: boolean;
   } = {}): Promise<Buffer | JsonObject> {
-    checkCancelled(signal);
-    const url = new URL(this.repositoryPath + route, this.api);
-    if (url.origin !== this.api.origin || !url.pathname.startsWith(this.api.pathname)) {
-      throw new RemoteError('ACCESS_DENIED', 'The GitHub request escaped the configured API endpoint.');
-    }
-    const response = await this.fetcher(url, {
-      method: options.method ?? 'GET',
-      headers: {
-        Accept: options.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
-        Authorization: `Bearer ${this.credential.token}`,
-        'X-GitHub-Api-Version': API_VERSION,
-        'User-Agent': `Remote-MCP/${metadata.version}`,
-        ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-      redirect: 'error', signal,
+    const method = options.method ?? 'GET';
+    const response = await this.session.send({
+      method, path: this.repositoryPath + route, accept: options.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+      ...(options.body === undefined ? {} : { body: Buffer.from(JSON.stringify(options.body), 'utf8') }),
+      maxBytes: options.raw ? this.limits.maxFileBytes : MAX_METADATA_BYTES,
+    }, signal, {
+      retryable: method === 'GET' || (method === 'POST' && ['blobs', 'trees', 'commits'].includes(route)),
+      failure: status => statusError(status, options.existingBranch === true), notRetried: 'No branch update was retried.',
     });
-    if (response.url && new URL(response.url).origin !== this.api.origin) {
-      void response.body?.cancel().catch(() => {});
-      throw new RemoteError('ACCESS_DENIED', 'A GitHub response changed the configured API origin.');
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      if (response.status === 401 || response.status === 403) throw new RemoteError('ACCESS_DENIED', 'GitHub denied the configured token or repository permission.');
-      if (options.existingBranch && (response.status === 404 || response.status === 409)) throw new RemoteError('NOT_SUPPORTED', 'GitHub requires an existing repository branch with an initial commit.');
-      if (response.status === 404) throw new RemoteError('NOT_FOUND', 'The GitHub repository or Git object was not found.');
-      if (response.status === 409 || response.status === 412 || response.status === 422) throw new RemoteError('CONFLICT', 'GitHub rejected the change or the branch moved. Refresh before retrying.');
-      if (response.status >= 300 && response.status < 400) throw new RemoteError('NOT_SUPPORTED', 'GitHub API redirects are refused. Configure the final API endpoint.');
-      throw new RemoteError('IO_ERROR', 'The GitHub request failed. Provider response details are not exposed.');
-    }
-    const bytes = await this.responseBytes(response, options.raw ? this.limits.maxFileBytes : MAX_METADATA_BYTES, signal);
-    if (options.raw) return bytes;
-    let data: unknown;
-    try { data = JSON.parse(bytes.toString('utf8')); } catch { throw new RemoteError('IO_ERROR', 'GitHub returned invalid JSON metadata.'); }
-    return object(data);
+    return options.raw ? response.body : object(parseJson(response.body));
   }
 
   private async json(route: string, signal: AbortSignal, options: Parameters<GithubFileSystem['request']>[2] = {}): Promise<JsonObject> {
@@ -297,23 +222,92 @@ class GithubFileSystem implements RemoteFileSystem {
   }
 
   async close(): Promise<void> {
-    this.closed = true;
-    this.shutdown.abort();
+    this.session.close();
   }
 }
 
-export async function connectGithub(definition: GithubDefinition, credential: GithubCredential, limits: RemoteLimits, options: { fetch?: typeof fetch } = {}): Promise<RemoteFileSystem> {
-  if (definition.type !== 'github' || credential.type !== 'github'
+export interface GithubConnectOptions {
+  /** HTTP transport seam for tests. */
+  readonly fetch?: typeof fetch;
+  /** GitHub CLI discovery policy; defaults to searching this process's environment. */
+  readonly cli?: GithubCliPolicy;
+  readonly signal?: AbortSignal;
+}
+
+function validateDefinition(definition: GithubDefinition): URL {
+  if (definition.type !== 'github'
     || !/^[A-Za-z0-9_.-]+$/.test(definition.owner) || !/^[A-Za-z0-9_.-]+$/.test(definition.repo)
     || definition.owner.length > 100 || definition.repo.length > 100) throw new RemoteError('INVALID_CONFIG', 'Invalid GitHub repository configuration.');
-  const branch = definition.branch;
-  if (typeof branch !== 'string' || branch.length === 0 || branch.length > 1_024 || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.')
-    || /(^|\/)\.|\.lock($|\/)|\.\.|[~^:?*\[\]\\\x00-\x20\x7f]|@\{|\/\//.test(branch)) throw new RemoteError('INVALID_CONFIG', 'Configure a valid existing GitHub branch name.');
-  normalizeRemotePrefix(definition.prefix);
-  if (typeof credential.token !== 'string' || credential.token.length === 0 || credential.token.length > 8_192 || /[\x00-\x20\x7f]/.test(credential.token)) throw new RemoteError('INVALID_CONFIG', 'The GitHub credential must contain a valid token.');
+  if (definition.deploy === 'release') {
+    // Tags are limited to characters that need no escaping beyond "/" and "+", so REST paths stay predictable.
+    if (!gitRefName(definition.tag) || !/^[A-Za-z0-9][A-Za-z0-9._/+-]*$/u.test(definition.tag)) throw new RemoteError('INVALID_CONFIG', 'Configure a valid release tag such as v1.2.3.');
+    if (definition.target !== undefined && !gitRefName(definition.target)) throw new RemoteError('INVALID_CONFIG', 'The release target must be a branch name or commit SHA.');
+  } else {
+    if (definition.deploy !== undefined && definition.deploy !== 'branch') throw new RemoteError('INVALID_CONFIG', 'GitHub deploy must be branch or release.');
+    if (!gitRefName(definition.branch)) throw new RemoteError('INVALID_CONFIG', 'Configure a valid existing GitHub branch name.');
+    normalizeRemotePrefix(definition.prefix);
+  }
+  if (definition.transport !== undefined && !['auto', 'cli', 'api'].includes(definition.transport)) throw new RemoteError('INVALID_CONFIG', 'GitHub transport must be auto, cli or api.');
   let api: URL;
   try { api = new URL(definition.apiUrl ?? 'https://api.github.com'); } catch { throw new RemoteError('INVALID_CONFIG', 'The GitHub API endpoint must be an absolute URL.'); }
   if (api.username || api.password || api.search || api.hash || (api.protocol !== 'https:' && !(definition.allowInsecure && api.protocol === 'http:'))) throw new RemoteError('INVALID_CONFIG', 'GitHub requires HTTPS without embedded credentials; HTTP requires explicit operator opt-in.');
   if (!api.pathname.endsWith('/')) api.pathname += '/';
-  return new GithubFileSystem(definition, credential, limits, api, options.fetch ?? fetch);
+  return api;
+}
+
+function validateToken(credential: GithubCredential | undefined): void {
+  if (credential === undefined) return;
+  if (credential.type !== 'github' || typeof credential.token !== 'string' || credential.token.length === 0 || credential.token.length > 8_192 || /[\x00-\x20\x7f]/.test(credential.token)) {
+    throw new RemoteError('INVALID_CONFIG', 'The GitHub credential must contain a valid token.');
+  }
+}
+
+export interface GithubTransportPlan {
+  readonly transport: 'cli' | 'api';
+  readonly reason: string;
+  readonly host?: GithubHost;
+  readonly location?: GithubCliLocation;
+}
+
+/**
+ * Deterministic selection: gh whenever it is installed and can address the endpoint; the HTTP API only when gh is
+ * genuinely absent (or the endpoint is one gh cannot address, or the operator chose api). Never a runtime fallback.
+ */
+export async function selectGithubTransport(definition: GithubDefinition, hasCredential: boolean, policy: GithubCliPolicy): Promise<GithubTransportPlan> {
+  const api = validateDefinition(definition);
+  const mode = definition.transport ?? 'auto';
+  const host = githubCliHost(api);
+  if (mode === 'api') {
+    if (!hasCredential) throw new RemoteError('INVALID_CONFIG', 'The GitHub HTTP API transport requires a credential reference with a token.');
+    return { transport: 'api', reason: 'configured transport api' };
+  }
+  if (host === undefined) {
+    if (mode === 'cli') throw new RemoteError('INVALID_CONFIG', 'GitHub CLI can address github.com, GHE.com tenants and GitHub Enterprise Server HTTPS endpoints ending in /api/v3 only.');
+    if (!hasCredential) throw new RemoteError('INVALID_CONFIG', 'This GitHub endpoint is not addressable through GitHub CLI, so it requires a credential reference for the HTTP API.');
+    return { transport: 'api', reason: 'endpoint not addressable through GitHub CLI' };
+  }
+  const location = await locateGithubCli(policy);
+  if (location.state === 'found') return { transport: 'cli', reason: location.source === 'configured' ? 'configured githubCliPath' : 'GitHub CLI installed', host, location };
+  if (mode === 'cli') throw new RemoteError('NOT_SUPPORTED', 'GitHub CLI is required by this remote but was not found. Install it from https://cli.github.com/ or set githubCliPath.');
+  if (!hasCredential) throw new RemoteError('INVALID_CONFIG', 'GitHub CLI is not installed and this remote has no credential for the HTTP API. Install GitHub CLI (https://cli.github.com/) and run gh auth login, or add a token credential.');
+  return { transport: 'api', reason: 'GitHub CLI not installed', host, location };
+}
+
+export async function connectGithub(definition: GithubDefinition, credential: GithubCredential | undefined, limits: RemoteLimits, options: GithubConnectOptions = {}): Promise<RemoteFileSystem> {
+  const api = validateDefinition(definition);
+  validateToken(credential);
+  const policy = options.cli ?? { untrustedDirectories: [] };
+  const plan = await selectGithubTransport(definition, credential !== undefined, policy);
+  let transport: GithubTransport;
+  if (plan.transport === 'cli' && plan.location?.state === 'found' && plan.host) {
+    transport = await cliTransport(plan.location.executable, policy, plan.host, credential, limits, options.signal);
+  } else {
+    if (credential === undefined) throw new RemoteError('INVALID_CONFIG', 'The GitHub HTTP API transport requires a credential reference with a token.');
+    transport = httpTransport(api, credential, options.fetch ?? fetch);
+  }
+  if (definition.deploy === 'release') {
+    if (transport.kind === 'api' && githubUploadsRoot(api) === undefined) throw new RemoteError('INVALID_CONFIG', 'Release deployment needs a GitHub endpoint with a known upload address: github.com, a GHE.com tenant, or GitHub Enterprise Server at /api/v3/.');
+    return connectGithubRelease(definition, limits, transport);
+  }
+  return new GithubFileSystem(definition, limits, transport);
 }

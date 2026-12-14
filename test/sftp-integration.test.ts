@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -9,7 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { startSftpServer, type SftpFixture } from './helpers/sftp-server.js';
+import ssh2 from 'ssh2';
+import { RemoteError } from '../src/errors.js';
+import { connectSftp } from '../src/remote/sftp.js';
+import type { RemoteLimits, SFTPDefinition } from '../src/remote/types.js';
+import { generateEd25519, startSftpServer, type SftpFixture } from './helpers/sftp-server.js';
 
 type Json = Record<string, unknown>;
 interface Output { readonly status: number; readonly stdout: string; readonly stderr: string }
@@ -74,6 +79,12 @@ async function fixture(t: TestContext, badPin = false) {
   Object.assign(env, { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost,::1', NODE_USE_ENV_PROXY: '0' });
   server = await startSftpServer(serverRoot);
   const provider = server;
+  // The distributed bundle authenticates with an operator-managed private key file (privateKeyPath), so these tests
+  // exercise the real bundle without touching the OS credential store of the machine running them.
+  const keyDirectory = path.join(base, 'ssh keys');
+  await mkdir(keyDirectory, { mode: 0o700 });
+  const privateKeyPath = path.join(keyDirectory, 'id_ed25519');
+  await writeFile(privateKeyPath, provider.clientPrivateKey, { mode: 0o600 });
 
   async function run(args: readonly string[], input = ''): Promise<Output> {
     const result = await new Promise<Output>((resolve, reject) => {
@@ -86,8 +97,10 @@ async function fixture(t: TestContext, badPin = false) {
       child.stdin?.on('error', (error: NodeJS.ErrnoException) => { if (error.code !== 'EPIPE') reject(error); });
       child.stdin?.end(input);
     });
-    assert(!result.stdout.includes(provider.password), 'The bundle must not print the ephemeral password');
-    assert(!result.stderr.includes(provider.password), 'The bundle must not disclose the ephemeral password in errors');
+    for (const secret of [provider.password, provider.clientPrivateKey.split('\n')[1]!]) {
+      assert(!result.stdout.includes(secret), 'The bundle must not print key material');
+      assert(!result.stderr.includes(secret), 'The bundle must not disclose key material in errors');
+    }
     return result;
   }
   async function success(args: readonly string[], input = ''): Promise<Json[]> {
@@ -98,10 +111,10 @@ async function fixture(t: TestContext, badPin = false) {
   }
   await success(['init', '--allow-write']);
   await success(['remote', 'add', 'origin'], JSON.stringify({
-    type: 'sftp', host: provider.host, port: provider.port, root: '/project', credential: 'loopback',
+    type: 'sftp', host: provider.host, port: provider.port, root: '/project',
+    auth: 'privateKeyPath', username: provider.username, privateKeyPath,
     hostKeySha256: badPin ? `SHA256:${randomBytes(32).toString('base64').replace(/=$/u, '')}` : provider.hostKeySha256,
   }));
-  await success(['credential', 'set', 'loopback'], JSON.stringify({ type: 'sftp', username: provider.username, password: provider.password }));
   await success(['project', 'add', 'sample', '--local', workspace, '--remote', 'origin', '--allow-push']);
   assert.equal(provider.counts.connections, 0, 'Administrative commands must not initiate an SFTP connection');
   return { base, workspace, remoteProject, bundle, config, env, provider, run, success };
@@ -191,7 +204,8 @@ test('standalone distributed bundle pins a real SSH server and pushes, reads, re
   const [final] = await f.success(['status', 'sample']);
   assert.equal((final?.counts as Json).synced, 3);
   assert.equal((final?.counts as Json).local_only, 1);
-  assert(f.provider.counts.authentications > 0, 'The pinned real host completed password authentication');
+  assert(f.provider.counts.authentications > 0, 'The pinned real host completed public-key authentication');
+  assert(f.provider.accepted.every(method => method === 'publickey'), 'Only the configured identity was offered');
   assert.deepEqual(f.provider.failures, []);
 });
 
@@ -203,9 +217,65 @@ test('standalone distributed bundle rejects an incorrect real SSH host pin befor
   assert.equal(result.stdout, '', 'A failed host pin cannot produce an applicable plan');
   assert.match(result.stderr, /IO_ERROR:.*(?:SSH|SFTP)/u);
   assert(f.provider.counts.connections > 0, 'The rejection follows a real loopback SSH handshake');
-  assert.equal(f.provider.counts.authentications, 0, 'The password is never accepted by a host with the wrong pin');
+  assert.equal(f.provider.counts.authentications, 0, 'No identity is ever offered to a host with the wrong pin');
   assert.equal(f.provider.counts.requests, 0, 'A rejected host receives no SFTP file requests');
   assert.equal(f.provider.counts.writes, 0);
   assert.deepEqual(await readdir(f.remoteProject), []);
   assert.deepEqual(f.provider.failures, []);
+});
+
+const limits: RemoteLimits = { maxFiles: 50, maxFileBytes: 1_048_576, maxTotalBytes: 4_194_304, timeoutMs: 10_000 };
+
+/** A real SSH agent wire protocol server holding one key, signing exactly what the SSH client asks. */
+async function startAgent(t: TestContext, directory: string, privateKey: string) {
+  const key = ssh2.utils.parseKey(privateKey);
+  if (key instanceof Error || Array.isArray(key)) throw new Error('fixture key');
+  let signatures = 0;
+  const socketPath = path.join(directory, 'agent.sock');
+  const server = net.createServer(socket => {
+    const protocol = new ssh2.AgentProtocol(false);
+    protocol.on('identities', request => protocol.getIdentitiesReply(request, [key]));
+    protocol.on('sign', (request, _publicKey, data) => { signatures++; protocol.signReply(request, key.sign(data)); });
+    socket.pipe(protocol).pipe(socket);
+    socket.on('error', () => undefined);
+  });
+  await new Promise<void>(resolve => server.listen(socketPath, resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  return { socketPath, get signatures() { return signatures; } };
+}
+
+test('real SSH handshakes: agent, password, wrong identity and host-key mismatch', { timeout: 60_000, skip: process.platform === 'win32' ? 'Unix-domain agent socket; Windows uses the OpenSSH agent named pipe.' : false }, async t => {
+  const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'remote-mcp-sftp-auth-'));
+  const serverRoot = path.join(base, 'server');
+  await mkdir(path.join(serverRoot, 'project'), { recursive: true, mode: 0o700 });
+  const provider = await startSftpServer(serverRoot);
+  t.after(async () => { await provider.close(); await rm(base, { recursive: true, force: true }); });
+  const target: SFTPDefinition = { type: 'sftp', host: provider.host, port: provider.port, root: '/project', hostKeySha256: provider.hostKeySha256 };
+
+  const agent = await startAgent(t, base, provider.clientPrivateKey);
+  const viaAgent = await connectSftp({ ...target, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: agent.socketPath } });
+  assert.deepEqual(await viaAgent.list(), { files: [], directories: [] });
+  await viaAgent.close();
+  assert.equal(agent.signatures, 1, 'The agent signed the authentication request; no key left the agent');
+  assert.deepEqual(provider.accepted, ['publickey']);
+
+  const viaPassword = await connectSftp({ ...target, credential: 'saved' }, { type: 'sftp', username: provider.username, password: provider.password }, limits);
+  await viaPassword.close();
+  assert.deepEqual(provider.accepted, ['publickey', 'password']);
+
+  // An agent holding a different key: rejected as an access error, and no password is tried instead.
+  const stranger = await startAgent(t, await mkdtemp(path.join(base, 'other-')), generateEd25519().private);
+  await assert.rejects(connectSftp({ ...target, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: stranger.socketPath } }),
+    (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && /SSH agent/.test(error.message));
+  await assert.rejects(connectSftp({ ...target, credential: 'saved' }, { type: 'sftp', username: provider.username, password: 'wrong-fixture-password' }, limits),
+    (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && !error.message.includes('wrong-fixture-password'));
+  assert.deepEqual(provider.accepted, ['publickey', 'password'], 'failed attempts authenticated nothing');
+
+  const before = provider.counts.authentications;
+  const wrongPin = `SHA256:${randomBytes(32).toString('base64').replace(/=$/u, '')}`;
+  await assert.rejects(connectSftp({ ...target, hostKeySha256: wrongPin, auth: 'agent', username: provider.username }, undefined, limits, { env: { SSH_AUTH_SOCK: agent.socketPath } }),
+    (error: unknown) => error instanceof RemoteError && error.code === 'IO_ERROR');
+  assert.equal(agent.signatures, 1, 'the agent is never asked to sign for a host with the wrong key');
+  assert.equal(provider.counts.authentications, before);
+  assert.deepEqual(provider.failures, []);
 });

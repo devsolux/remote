@@ -51,7 +51,7 @@ export class PathPolicy {
    * `git status`, commits or agent sessions, so a write grant would otherwise act as an execution grant.
    * Ordinary project files (scripts, CI, editor tasks) stay writable; sync has its own mandatory exclusions.
    */
-  assertNotCommandControl(canonical: string): void {
+  assertNotCommandControl(canonical: string, subject: 'file' | 'pull' = 'file'): void {
     for (const root of this.roots.filter((item) => contains(item, canonical))) {
       // Compare like case-insensitive filesystems do, including Windows' trailing dot and space stripping.
       const segments = path.relative(root, canonical).split(path.sep)
@@ -60,7 +60,9 @@ export class PathPolicy {
         || (segment === '.claude' && /^(?:settings(?:\.local)?\.json|hooks)$/u.test(segments[index + 1] ?? ''))
         || (segment === '.codex' && segments[index + 1] === 'config.toml'));
       if (controlled) {
-        throw new RemoteError('ACCESS_DENIED', 'File tools cannot modify Git internals or agent-host settings, hooks and MCP definitions; they run commands outside an explicit request. Edit them manually.');
+        throw new RemoteError('ACCESS_DENIED', subject === 'pull'
+          ? 'Pull cannot write Git internals or agent-host settings, hooks and MCP definitions (.mcp.json, .claude/settings*.json, .claude/hooks, .codex/config.toml): remote content would gain the ability to run commands. Add the path to the project exclude list, or review and copy it manually.'
+          : 'File tools cannot modify Git internals or agent-host settings, hooks and MCP definitions; they run commands outside an explicit request. Edit them manually.');
       }
     }
   }

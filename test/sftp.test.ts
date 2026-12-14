@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { chmod, link, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import type { Client, ConnectConfig, FileEntryWithStats, SFTPWrapper, Stats } from 'ssh2';
-import { connectSftp } from '../src/remote/sftp.js';
+import { generateKeyPairSync } from 'node:crypto';
+import type { Config } from 'node-ssh';
+import type { FileEntryWithStats, Stats } from 'ssh2';
+import type { RemoteError } from '../src/errors.js';
+import { connectSftp, encryptedPrivateKey, type SshSession } from '../src/remote/sftp.js';
+import { resolvePrivateKeyPath } from '../src/remote/ssh-key-path.js';
+import { generateEd25519 } from './helpers/sftp-server.js';
 import type { PartialCommitError, RemoteLimits, SFTPDefinition } from '../src/remote/types.js';
 
 type Callback<T> = (error: Error | undefined, value: T) => void;
@@ -118,36 +127,43 @@ class FakeSftp extends EventEmitter {
   }
 }
 
-class FakeSsh extends EventEmitter {
+type SftpChannel = Awaited<ReturnType<SshSession['requestSFTP']>>;
+
+/** Behaves like node-ssh: connect resolves on ready and rejects with ssh2's error; the connection then stays observable. */
+class FakeSsh extends EventEmitter implements SshSession {
   readonly sftpServer = new FakeSftp();
-  config: ConnectConfig | undefined;
+  config: Config | undefined;
+  connection: FakeSsh | null = null;
   destroyed = false;
+  disposed = false;
   suppliedHostKey = hostKey;
-  connect(config: ConnectConfig) {
+  failure: (Error & { level?: string }) | undefined;
+  async connect(config: Config) {
     this.config = config;
-    queueMicrotask(() => {
-      const verify = config.hostVerifier as ((key: Buffer) => boolean);
-      if (!verify(this.suppliedHostKey)) this.emit('error', new Error(`key rejected ${credential.password}`));
-      else this.emit('ready');
-    });
+    await Promise.resolve();
+    if (this.failure) throw this.failure;
+    const verify = config.hostVerifier as ((key: Buffer) => boolean);
+    if (!verify(this.suppliedHostKey)) throw new Error(`key rejected ${credential.password}`);
+    this.connection = this;
     return this;
   }
-  sftp(callback: Callback<SFTPWrapper>) { callback(undefined, this.sftpServer as unknown as SFTPWrapper); }
+  async requestSFTP() { return this.sftpServer as unknown as SftpChannel; }
+  dispose() { this.disposed = true; this.connection = null; }
   destroy() { if (!this.destroyed) { this.destroyed = true; queueMicrotask(() => this.emit('close')); } return this; }
 }
 
 async function fixture(fake = new FakeSsh(), configured: RemoteLimits = limits, def: SFTPDefinition = definition) {
-  const remote = await connectSftp(def, credential, configured, { createClient: () => fake as unknown as Client });
+  const remote = await connectSftp(def, credential, configured, { createSession: () => fake });
   return { fake, sftp: fake.sftpServer, remote };
 }
 
 test('SFTP requires an exact pinned SHA256 host key and keeps credentials out of errors', async () => {
   let created = false;
-  await assert.rejects(connectSftp({ ...definition, hostKeySha256: '' }, credential, limits, { createClient: () => { created = true; return new FakeSsh() as unknown as Client; } }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(connectSftp({ ...definition, hostKeySha256: '' }, credential, limits, { createSession: () => { created = true; return new FakeSsh(); } }), { code: 'INVALID_CONFIG' });
   assert.equal(created, false);
   const wrong = new FakeSsh(); wrong.suppliedHostKey = Buffer.from('different key');
   await assert.rejects(fixture(wrong), (error: Error) => { assert.equal(error.message.includes(credential.password), false); return true; });
-  assert.equal(wrong.destroyed, true);
+  assert.equal(wrong.disposed, true);
   const { fake, remote } = await fixture();
   assert.equal(fake.config?.tryKeyboard, false);
   assert.equal(fake.config?.password, credential.password);
@@ -156,13 +172,173 @@ test('SFTP requires an exact pinned SHA256 host key and keeps credentials out of
   await remote.close();
 });
 
-test('SFTP accepts private-key credentials and rejects mixed authentication modes before connecting', async () => {
+const plainKey = generateEd25519().private;
+const encryptedKey = generateEd25519({ passphrase: 'fixture-passphrase', cipher: 'aes256-ctr', rounds: 4 }).private;
+const never = () => { throw new Error('must not connect'); };
+
+/** A loopback listener that counts TCP connections, proving key problems are found before any network use. */
+async function connectionCounter(t: import('node:test').TestContext) {
+  let connections = 0;
+  const server = net.createServer(socket => { connections++; socket.destroy(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  return { port: (server.address() as net.AddressInfo).port, count: () => connections };
+}
+
+test('SFTP accepts private-key credentials and rejects mixed authentication modes before connecting', async t => {
   const fake = new FakeSsh();
-  const remote = await connectSftp(definition, { type: 'sftp', username: 'user', privateKey: 'private-key-pem', passphrase: 'passphrase' }, limits, { createClient: () => fake as unknown as Client });
-  assert.equal(fake.config?.privateKey, 'private-key-pem');
-  assert.equal(fake.config?.passphrase, 'passphrase');
+  const remote = await connectSftp(definition, { type: 'sftp', username: 'user', privateKey: encryptedKey, passphrase: 'fixture-passphrase' }, limits, { createSession: () => fake });
+  const used = fake.config?.privateKey as Buffer;
+  assert(Buffer.isBuffer(used) && used.every(byte => byte === 0), 'stored key bytes are zero-filled once the handshake is done');
+  assert.equal(fake.config?.passphrase, 'fixture-passphrase');
+  assert.deepEqual(fake.config?.authHandler, ['publickey'], 'only the configured method is offered; no silent password fallback');
+  assert.equal(fake.config?.password, undefined);
+  assert.equal(fake.config?.agentForward, false);
   await remote.close();
-  await assert.rejects(connectSftp(definition, { ...credential, privateKey: 'also-a-key' }, limits), { code: 'INVALID_CONFIG' });
+  await assert.rejects(connectSftp(definition, { ...credential, privateKey: plainKey }, limits, { createSession: never }), { code: 'INVALID_CONFIG' });
+  // A passphrase-protected key without its passphrase is refused before node-ssh is even created.
+  await assert.rejects(connectSftp(definition, { type: 'sftp', username: 'user', privateKey: encryptedKey }, limits, { createSession: never }), { code: 'INVALID_CONFIG' });
+  // A wrong passphrase or a non-key fails inside ssh2's parser, before node-ssh opens a socket, without echoing input.
+  const listener = await connectionCounter(t);
+  const local = { ...definition, host: '127.0.0.1', port: listener.port };
+  for (const bad of [{ privateKey: encryptedKey, passphrase: 'wrong-passphrase' }, { privateKey: 'not a key test-secret-never-log' }]) {
+    await assert.rejects(connectSftp(local, { type: 'sftp', username: 'user', ...bad }, limits),
+      (error: RemoteError) => error.code === 'INVALID_CONFIG' && !error.message.includes('wrong-passphrase') && !error.message.includes('test-secret'));
+  }
+  assert.equal(listener.count(), 0, 'no TCP connection was opened');
+  const password = new FakeSsh();
+  await (await connectSftp(definition, credential, limits, { createSession: () => password })).close();
+  assert.deepEqual(password.config?.authHandler, ['password']);
+});
+
+test('encrypted private keys are recognised in OpenSSH, PEM, PKCS#8 and PuTTY formats without decoding key material', () => {
+  assert.equal(encryptedPrivateKey(Buffer.from(plainKey)), false);
+  assert.equal(encryptedPrivateKey(Buffer.from(encryptedKey)), true);
+  const pkcs8 = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'x' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
+  assert.equal(encryptedPrivateKey(Buffer.from(pkcs8)), true);
+  const pkcs1 = generateKeyPairSync('rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs1', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'x' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  assert.equal(encryptedPrivateKey(Buffer.from(pkcs1)), true);
+  const plainPkcs1 = generateKeyPairSync('rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  assert.equal(encryptedPrivateKey(Buffer.from(plainPkcs1)), false);
+  assert.equal(encryptedPrivateKey(Buffer.from('PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n')), false);
+  assert.equal(encryptedPrivateKey(Buffer.from('PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: aes256-cbc\n')), true);
+  assert.equal(encryptedPrivateKey(Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\n!!!\n-----END OPENSSH PRIVATE KEY-----')), false);
+});
+
+test('privateKeyPath accepts absolute and ~/ paths on every OS and refuses relative, ~user and network paths', () => {
+  assert.equal(resolvePrivateKeyPath('~/.ssh/id_ed25519', { platform: 'linux', homeDir: '/home/me' }), '/home/me/.ssh/id_ed25519');
+  assert.equal(resolvePrivateKeyPath('/Users/me/.ssh/id_ed25519', { platform: 'darwin', homeDir: '/ignored' }), '/Users/me/.ssh/id_ed25519');
+  assert.equal(resolvePrivateKeyPath('~/.ssh/../.ssh/id_rsa', { platform: 'darwin', homeDir: '/Users/me' }), '/Users/me/.ssh/id_rsa');
+  assert.equal(resolvePrivateKeyPath('~\\.ssh\\id_ed25519', { platform: 'win32', homeDir: 'C:\\Users\\me' }), 'C:\\Users\\me\\.ssh\\id_ed25519');
+  assert.equal(resolvePrivateKeyPath('~/.ssh/id_ed25519', { platform: 'win32', homeDir: 'C:\\Users\\me' }), 'C:\\Users\\me\\.ssh\\id_ed25519');
+  assert.equal(resolvePrivateKeyPath('C:/Users/me/.ssh/id_ed25519', { platform: 'win32' }), 'C:\\Users\\me\\.ssh\\id_ed25519');
+  assert.equal(resolvePrivateKeyPath('D:\\keys\\deploy', { platform: 'win32' }), 'D:\\keys\\deploy');
+  for (const [value, platform] of [['id_ed25519', 'linux'], ['.ssh/id_ed25519', 'darwin'], ['~other/.ssh/id', 'linux'], ['~', 'linux'], ['~\\.ssh\\id', 'linux'],
+    ['\\\\server\\share\\id', 'win32'], ['//server/share/id', 'win32'], ['keys\\id', 'win32'], ['/', 'linux'], ['C:\\', 'win32'], ['/key\nx', 'linux'], ['', 'linux']] as const) {
+    assert.throws(() => resolvePrivateKeyPath(value, { platform, homeDir: platform === 'win32' ? 'C:\\Users\\me' : '/home/me' }), { code: 'INVALID_CONFIG' }, `${JSON.stringify(value)} on ${platform}`);
+  }
+});
+
+test('SFTP agent authentication uses only the agent and refuses missing or foreign sockets', async t => {
+  const agentDefinition: SFTPDefinition = { type: 'sftp', host: 'sftp.example.test', root: '/project', hostKeySha256: fingerprint, auth: 'agent', username: 'deploy' };
+  await assert.rejects(connectSftp(agentDefinition, undefined, limits, { env: {}, platform: 'linux', createSession: never }),
+    (error: RemoteError) => error.code === 'NOT_SUPPORTED' && /SSH_AUTH_SOCK/.test(error.message));
+  await assert.rejects(connectSftp(agentDefinition, undefined, limits, { env: { SSH_AUTH_SOCK: '/nonexistent/agent.sock' }, platform: 'linux', createSession: never }),
+    { code: 'NOT_SUPPORTED' });
+  await assert.rejects(connectSftp(agentDefinition, undefined, limits, { env: { SSH_AUTH_SOCK: 'relative.sock' }, platform: 'linux', createSession: never }),
+    { code: 'INVALID_CONFIG' });
+  // Windows uses the OpenSSH agent pipe by default and accepts only named pipes.
+  const windows = new FakeSsh();
+  await (await connectSftp(agentDefinition, undefined, limits, { env: {}, platform: 'win32', createSession: () => windows })).close();
+  assert.equal(windows.config?.agent, '\\\\.\\pipe\\openssh-ssh-agent');
+  assert.deepEqual(windows.config?.authHandler, ['agent']);
+  await assert.rejects(connectSftp({ ...agentDefinition, agentSocket: 'C:\\agent' }, undefined, limits, { platform: 'win32', createSession: never }), { code: 'INVALID_CONFIG' });
+  // PuTTY's Pageant is reachable through ssh2 on Windows only.
+  const pageant = new FakeSsh();
+  await (await connectSftp({ ...agentDefinition, agentSocket: 'pageant' }, undefined, limits, { platform: 'win32', createSession: () => pageant })).close();
+  assert.equal(pageant.config?.agent, 'pageant');
+  await assert.rejects(connectSftp({ ...agentDefinition, agentSocket: 'pageant' }, undefined, limits, { platform: 'linux', createSession: never }), { code: 'INVALID_CONFIG' });
+  if (process.platform === 'win32') return;
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'remote-agent-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const socketPath = path.join(directory, 'agent.sock');
+  const server = net.createServer(); await new Promise<void>(resolve => server.listen(socketPath, resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const fake = new FakeSsh();
+  const remote = await connectSftp(agentDefinition, undefined, limits, { env: { SSH_AUTH_SOCK: socketPath }, createSession: () => fake });
+  assert.equal(fake.config?.agent, socketPath);
+  assert.deepEqual(fake.config?.authHandler, ['agent']);
+  assert.equal(fake.config?.username, 'deploy');
+  assert.equal(fake.config?.password, undefined);
+  assert.equal(fake.config?.privateKey, undefined);
+  assert.match(remote.identity, /^sftp:.*agent:deploy:/u);
+  await remote.close();
+  // A regular file where the socket should be is refused.
+  await writeFile(path.join(directory, 'file'), '');
+  await assert.rejects(connectSftp({ ...agentDefinition, agentSocket: path.join(directory, 'file') }, undefined, limits, { createSession: never }), { code: 'NOT_SUPPORTED' });
+});
+
+test('SFTP privateKeyPath files must be private, regular, unencrypted keys and are wiped after connecting', { skip: process.platform === 'win32' ? 'POSIX ownership and permission rules; Windows ACLs have their own test.' : false }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'remote-private-key-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const keyFile = path.join(directory, 'id_ed25519');
+  await writeFile(keyFile, plainKey, { mode: 0o600 });
+  const fileDefinition: SFTPDefinition = { type: 'sftp', host: 'sftp.example.test', root: '/project', hostKeySha256: fingerprint, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: keyFile };
+  const fake = new FakeSsh();
+  const remote = await connectSftp(fileDefinition, undefined, limits, { createSession: () => fake });
+  assert.deepEqual(fake.config?.authHandler, ['publickey']);
+  const used = fake.config?.privateKey as Buffer;
+  assert(Buffer.isBuffer(used) && used.every(byte => byte === 0), 'key bytes are zero-filled once the handshake is done');
+  await remote.close();
+
+  await chmod(keyFile, 0o644);
+  await assert.rejects(connectSftp(fileDefinition, undefined, limits, { createSession: never }), (error: RemoteError) => error.code === 'ACCESS_DENIED' && /chmod 600/.test(error.message));
+  await chmod(keyFile, 0o600);
+  const alias = path.join(directory, 'alias');
+  await symlink(keyFile, alias);
+  await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: alias }, undefined, limits, { createSession: never }), { code: 'ACCESS_DENIED' });
+  const hard = path.join(directory, 'hard');
+  await link(keyFile, hard);
+  await assert.rejects(connectSftp(fileDefinition, undefined, limits, { createSession: never }), { code: 'ACCESS_DENIED' });
+  await rm(hard);
+  const encryptedFile = path.join(directory, 'id_encrypted');
+  await writeFile(encryptedFile, encryptedKey, { mode: 0o600 });
+  await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: encryptedFile }, undefined, limits, { createSession: never }),
+    (error: RemoteError) => error.code === 'NOT_SUPPORTED' && /ssh-add/.test(error.message));
+  await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: 'relative/key' }, undefined, limits, { createSession: never }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(connectSftp({ ...fileDefinition, privateKeyPath: path.join(directory, 'missing') }, undefined, limits, { createSession: never }), { code: 'INVALID_CONFIG' });
+  // ~/ resolves against the user's home directory, as OpenSSH does.
+  const home = new FakeSsh();
+  const viaHome = await connectSftp({ ...fileDefinition, privateKeyPath: '~/id_ed25519' }, undefined, limits, { homeDir: directory, createSession: () => home });
+  assert.deepEqual(home.config?.authHandler, ['publickey']);
+  assert.match(viaHome.identity, /^sftp:private-key-path:deploy:/u);
+  await viaHome.close();
+});
+
+test('SFTP privateKeyPath on Windows applies OpenSSH for Windows ACL rules', { skip: process.platform !== 'win32' ? 'Requires Windows file ACLs.' : false }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'remote-private-key-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const keyFile = path.join(directory, 'id_ed25519');
+  await writeFile(keyFile, plainKey);
+  const fileDefinition: SFTPDefinition = { type: 'sftp', host: 'sftp.example.test', root: '/project', hostKeySha256: fingerprint, auth: 'privateKeyPath', username: 'deploy', privateKeyPath: keyFile };
+  // A file in the user's temporary directory inherits access for this user, SYSTEM and Administrators only.
+  const fake = new FakeSsh();
+  await (await connectSftp(fileDefinition, undefined, limits, { createSession: () => fake })).close();
+  assert.deepEqual(fake.config?.authHandler, ['publickey']);
+  // Granting Everyone read access is refused, as OpenSSH for Windows does.
+  await new Promise<void>((resolve, reject) => execFile('icacls', [keyFile, '/grant', '*S-1-1-0:R'], error => error ? reject(error) : resolve()));
+  await assert.rejects(connectSftp(fileDefinition, undefined, limits, { createSession: never }), { code: 'ACCESS_DENIED' });
+});
+
+test('SFTP reports a rejected identity as an access error naming the method, never the secret', async () => {
+  const rejecting = new FakeSsh();
+  rejecting.failure = Object.assign(new Error(`All configured authentication methods failed ${credential.password}`), { level: 'client-authentication' });
+  await assert.rejects(connectSftp(definition, credential, limits, { createSession: () => rejecting }),
+    (error: RemoteError) => error.code === 'ACCESS_DENIED' && /password/.test(error.message) && !error.message.includes(credential.password));
+  const refused = new FakeSsh();
+  refused.failure = Object.assign(new Error('connect ECONNREFUSED'), { level: 'client-socket' });
+  await assert.rejects(connectSftp(definition, credential, limits, { createSession: () => refused }),
+    (error: RemoteError) => error.code === 'IO_ERROR' && /host, port/.test(error.message));
 });
 
 test('SFTP rejects traversal, protocol control bytes and malformed listing names', async () => {
@@ -188,7 +364,7 @@ test('SFTP lstat and canonical checks reject links in roots, parents and target 
   await remote.close();
   const root = new FakeSsh(); root.sftpServer.nodes.set('/linked', { type: 'link', data: Buffer.alloc(0), mode: 0o777, target: '/project' });
   await assert.rejects(fixture(root, limits, { ...definition, root: '/linked' }), { code: 'ACCESS_DENIED' });
-  assert.equal(root.destroyed, true);
+  assert.equal(root.disposed, true);
 });
 
 test('SFTP reads exact bounded bytes and lists using bounded directory handles', async () => {

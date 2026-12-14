@@ -31,10 +31,16 @@ function contains(root: string, candidate: string): boolean {
 
 /**
  * Credential files sync never transfers in either direction or previews, whatever ignore files or negations say:
- * package-registry and HTTP credentials, Git's credential store, SSH private keys, PEM/key files, and AWS/SSH config.
+ * package-registry and HTTP credentials, Git's credential store, SSH private keys, PEM/key files, AWS/SSH/GnuPG
+ * directories, database and PyPI passwords, Remote MCP's own vault files, and (by parent directory, since the names
+ * alone are common) GitHub CLI's hosts.yml, Docker's config.json and kubectl's config.
  */
-const SECRET_NAMES = new Set(['.npmrc', '.netrc', '_netrc', '.git-credentials', '.aws', '.ssh']);
+const SECRET_NAMES = new Set([
+  '.npmrc', '.netrc', '_netrc', '.git-credentials', '.aws', '.ssh', '.gnupg', '.pgpass', '.pypirc',
+  'credentials.vault.json', 'vault.key.dpapi.json',
+]);
 const SECRET_PATTERN = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|\.(?:pem|key|ppk)$/u;
+const SECRET_IN_DIRECTORY: ReadonlyMap<string, string> = new Map([['gh', 'hosts.yml'], ['.docker', 'config.json'], ['.kube', 'config']]);
 
 /** A shared filter makes local and remote comparisons use the same project boundary. */
 export class ProjectFilter {
@@ -51,6 +57,7 @@ export class ProjectFilter {
     if (parts.some(part => part === '.git' || part === 'node_modules' || part === '.devsolux' ||
       part === '.env' || part.startsWith('.env.') || /^\.remote-mcp-.+\.tmp$/u.test(part) ||
       SECRET_NAMES.has(part) || SECRET_PATTERN.test(part))) return true;
+    if (parts.some((part, index) => index > 0 && SECRET_IN_DIRECTORY.get(parts[index - 1]!) === part)) return true;
     return this.rules.ignores(directory ? `${relative}/` : relative);
   }
 }
@@ -189,6 +196,8 @@ export class LocalWorkspace {
     const canonical = await this.resolve(relative, true);
     this.policy.assertWritable(canonical);
     this.policy.assertNotRoot(canonical);
+    // Pulled remote content must not become an execution grant, exactly as for file tools.
+    this.policy.assertNotCommandControl(canonical, 'pull');
     let parent = this.root;
     const parts = relative.split('/');
     for (const [index, component] of parts.entries()) {

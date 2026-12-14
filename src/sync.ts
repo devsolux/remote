@@ -7,6 +7,7 @@ import { PathPolicy } from './path-policy.js';
 import { CredentialStore, readPrivateJson, validateProfileName, withPrivateLock, writePrivateJson } from './profile-store.js';
 import { connectRemote, type RemoteConnector } from './remote/factory.js';
 import { validateRemotePath } from './remote/paths.js';
+import type { KeyProtector } from './secure-store.js';
 import type { Credential, ProjectDefinition, RemoteDefinition, RemoteFileSystem, RemoteLimits, RemoteWrite } from './remote/types.js';
 import { LocalWorkspace, ProjectFilter, sha256, type FileSnapshot, type Snapshot } from './workspace.js';
 
@@ -31,8 +32,9 @@ interface Context {
   readonly local: LocalWorkspace;
   readonly limits: RemoteLimits;
   readonly stateDirectory: string;
+  /** Private lock shared by every project that writes the same remote destination. */
+  readonly destinationLock: string;
   readonly binding: string;
-  readonly legacyBinding: string;
 }
 interface Inspected {
   readonly filter: ProjectFilter;
@@ -59,6 +61,8 @@ interface Plan {
   readonly conflicts: readonly string[];
   readonly skipped: readonly { path: string; status: FileStatus }[];
   readonly capabilities: RemoteFileSystem['capabilities'];
+  /** Transport and authenticated identity that produced the preview; never returned to clients. */
+  readonly identity: string;
   readonly message: string;
   readonly baselineReset: boolean;
 }
@@ -66,6 +70,42 @@ interface Plan {
 const STATE_MAX_BYTES = 16_777_216;
 const PLAN_TTL_MS = 10 * 60_000;
 const MAX_PLANS = 16;
+/** Remote reads overlap a little: each GitHub CLI read is a process, each HTTP read a round trip. */
+const READ_CONCURRENCY = 4;
+/** Authentication settings: changing them does not move the remote location a baseline describes. */
+const AUTH_FIELDS = new Set(['credential', 'auth', 'agentSocket', 'privateKeyPath', 'transport', 'awsProfile']);
+
+/**
+ * One lock per server, bucket, branch or release, so projects that share a remote cannot interleave applies across
+ * processes. Roots and prefixes are left out on purpose: nested roots on one server would otherwise race.
+ */
+function destinationKey(definition: RemoteDefinition): unknown[] {
+  switch (definition.type) {
+    case 'ftp': return ['ftp', definition.host.toLowerCase(), definition.port ?? (definition.secure === 'implicit' ? 990 : 21)];
+    case 'sftp': return ['sftp', definition.host.toLowerCase(), definition.port ?? 22];
+    case 's3': return ['s3', definition.endpoint ?? `aws:${definition.region}`, definition.bucket];
+    case 'github': {
+      const repository = ['github', definition.apiUrl ?? 'https://api.github.com/', definition.owner.toLowerCase(), definition.repo.toLowerCase()];
+      return definition.deploy === 'release' ? [...repository, 'release', definition.tag] : [...repository, definition.branch];
+    }
+  }
+}
+
+async function boundedMap<T, R>(items: readonly T[], limit: number, signal: AbortSignal, operation: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failure: { error: unknown } | undefined;
+  const worker = async () => {
+    while (failure === undefined && next < items.length) {
+      const index = next++;
+      try { checkCancelled(signal); results[index] = await operation(items[index]!); }
+      catch (error) { failure ??= { error }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw failure.error;
+  return results;
+}
 
 /** A file cannot also be a parent, and all names must have one portable spelling. */
 export function assertPortableTree(paths: Iterable<string>, crossSide = false, directories: Iterable<string> = []): void {
@@ -161,9 +201,11 @@ export class SyncService {
   constructor(private readonly config: RuntimeConfig, private readonly policy: PathPolicy, options: {
     connector?: RemoteConnector;
     readCredential?: (name: string, type: Credential['type']) => Promise<Credential>;
+    /** In-process seam for tests; production uses the platform's OS credential store. */
+    protector?: KeyProtector;
   } = {}) {
     this.connector = options.connector ?? connectRemote;
-    const store = new CredentialStore(config.dataDirectory);
+    const store = new CredentialStore(config.dataDirectory, options.protector ? { protector: options.protector } : {});
     this.readCredential = options.readCredential ?? ((name, type) => store.read(name, type));
   }
 
@@ -188,21 +230,25 @@ export class SyncService {
     };
     // The baseline describes one local tree, its exclusions and one remote location. Permission
     // flags and credential names can change without invalidating what was last synchronized.
-    const location = Object.fromEntries(Object.entries(definition).filter(([key]) => key !== 'credential'));
+    const location = Object.fromEntries(Object.entries(definition).filter(([key]) => !AUTH_FIELDS.has(key)));
     return {
       name, project, definition, limits, local: new LocalWorkspace(project.localPath, this.policy, limits),
       stateDirectory: path.join(this.config.dataDirectory, 'state', name),
+      destinationLock: path.join(this.config.dataDirectory, 'state', '.destinations', sha256(JSON.stringify(destinationKey(definition))).slice(0, 32)),
       binding: sha256(JSON.stringify(['v2', project.localPath, project.exclude ?? [], location])),
-      legacyBinding: sha256(JSON.stringify([project, definition])),
     };
   }
 
   private async useRemote<T>(context: Context, signal: AbortSignal | undefined, operation: (remote: RemoteFileSystem, signal: AbortSignal) => Promise<T>): Promise<T> {
     const deadline = AbortSignal.any([this.closing.signal, AbortSignal.timeout(context.limits.timeoutMs), ...(signal ? [signal] : [])]);
     checkCancelled(deadline);
-    const credential = await this.readCredential(context.definition.credential, context.definition.type);
-    checkCancelled(deadline);
-    const remote = await this.connector(context.definition, credential, context.limits);
+    // Untrusted locations for helper executables: anything file tools or sync may write, and private storage.
+    const untrustedDirectories = [...new Set([...this.config.roots, ...Object.values(this.config.projects).map(project => project.localPath), this.config.dataDirectory])];
+    const remote = await this.connector(context.definition, {
+      limits: context.limits, signal: deadline,
+      credential: async (name, type) => { checkCancelled(deadline); return await this.readCredential(name, type) as never; },
+      githubCli: { untrustedDirectories, ...(this.config.githubCliPath ? { configuredPath: this.config.githubCliPath } : {}) },
+    });
     try { checkCancelled(deadline); return await operation(remote, deadline); }
     finally { await remote.close().catch(() => undefined); }
   }
@@ -225,8 +271,8 @@ export class SyncService {
       if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) throw new RemoteError('INVALID_CONFIG', 'Invalid file digest in the project sync baseline.');
       empty.files.set(name, digest);
     }
-    // Baselines saved before the identity-only binding remain valid while their full definition is unchanged.
-    return data.binding === context.binding || data.binding === context.legacyBinding ? empty : { ...empty, files: new Map(), reset: true };
+    // A baseline for another tree, exclusion list or remote location never describes this one.
+    return data.binding === context.binding ? empty : { ...empty, files: new Map(), reset: true };
   }
 
   private async remoteSnapshot(remote: RemoteFileSystem, filter: ProjectFilter, limits: RemoteLimits, signal: AbortSignal): Promise<Snapshot> {
@@ -235,6 +281,8 @@ export class SyncService {
     const files = new Map<string, FileSnapshot>();
     let total = 0;
     const allPaths = new Set<string>();
+    const selected: typeof listing.files = [];
+    // Every declared size and the total are checked before any content is read.
     for (const item of [...listing.files].sort((a, b) => a.path.localeCompare(b.path, 'en'))) {
       checkCancelled(signal);
       validateRemotePath(item.path);
@@ -243,14 +291,20 @@ export class SyncService {
       if (filter.excludes(item.path)) continue;
       if (!Number.isSafeInteger(item.size) || item.size < 0 || item.size > limits.maxFileBytes) throw new RemoteError('LIMIT_EXCEEDED', 'A remote file exceeds maxFileBytes or has an invalid size.');
       if (total + item.size > limits.maxTotalBytes) throw new RemoteError('LIMIT_EXCEEDED', 'The remote project exceeds maxSyncBytes.');
-      const content = await remote.read(item.path, signal);
-      if (content.data.length !== item.size || (item.revision !== undefined && item.revision !== content.revision)) {
-        throw new RemoteError('CONFLICT', 'The remote changed during comparison. Retry to obtain a fresh preview.');
-      }
-      if (!content.revision) throw new RemoteError('NOT_SUPPORTED', 'The provider did not return a usable file revision.');
-      total += content.data.length;
-      files.set(item.path, { hash: sha256(content.data), size: content.data.length, revision: content.revision });
+      total += item.size;
+      selected.push(item);
     }
+    const contents = await boundedMap(selected, READ_CONCURRENCY, signal, async item => {
+      const content = await remote.read(item.path, signal);
+      try {
+        if (content.data.length !== item.size || (item.revision !== undefined && item.revision !== content.revision)) {
+          throw new RemoteError('CONFLICT', 'The remote changed during comparison. Retry to obtain a fresh preview.');
+        }
+        if (!content.revision) throw new RemoteError('NOT_SUPPORTED', 'The provider did not return a usable file revision.');
+        return { hash: sha256(content.data), size: content.data.length, revision: content.revision };
+      } finally { content.data.fill(0); }
+    });
+    for (const [index, item] of selected.entries()) files.set(item.path, contents[index]!);
     const directories = listing.directories ?? [];
     assertPortableTree(allPaths, false, directories);
     return { files, directories, ...(listing.revision !== undefined ? { revision: listing.revision } : {}) };
@@ -359,11 +413,12 @@ export class SyncService {
         if (change.action === 'create') targetCount++;
         targetBytes += change.bytes - (target.files.get(change.path)?.size ?? 0);
         if (args.direction === 'pull') await context.local.assertWritable(change.path);
+        else remote.assertWritable?.(change.path);
       }
       if (targetCount > context.limits.maxFiles || targetBytes > context.limits.maxTotalBytes) throw new RemoteError('LIMIT_EXCEEDED', 'The sync result would exceed maxSyncFiles or maxSyncBytes.');
       const plan: Plan = {
         id: randomUUID(), context, direction: args.direction, expiresAt: Date.now() + PLAN_TTL_MS,
-        fingerprint: inspectedFingerprint(view), changes, conflicts, skipped, capabilities: { ...remote.capabilities },
+        fingerprint: inspectedFingerprint(view), changes, conflicts, skipped, capabilities: { ...remote.capabilities }, identity: remote.identity,
         message: args.message ?? `Remote MCP: sync ${context.name}`, baselineReset: view.state.reset,
       };
       for (const [id, prior] of this.plans) if (prior.expiresAt <= Date.now()) this.plans.delete(id);
@@ -418,7 +473,13 @@ export class SyncService {
     if (plan.conflicts.length > 0) throw new RemoteError('CONFLICT', 'This plan contains unresolved conflicts and cannot be applied.');
     const cancellation = signal ? AbortSignal.any([signal, this.closing.signal]) : this.closing.signal;
     // Another apply for this project may hold the lock for up to its whole remote deadline.
-    return withPrivateLock(plan.context.stateDirectory, () => serializeMutation(() => this.useRemote(plan.context, signal, async (remote, deadline) => {
+    const lockWait = this.config.remoteTimeoutMs + 5_000;
+    return withPrivateLock(plan.context.stateDirectory, () => withPrivateLock(plan.context.destinationLock, () => serializeMutation(() => this.useRemote(plan.context, signal, async (remote, deadline) => {
+      // The preview's guarantees hold only for the same transport, capabilities and authenticated identity.
+      if (remote.identity !== plan.identity || remote.capabilities.conditionalWrites !== plan.capabilities.conditionalWrites
+        || remote.capabilities.atomicBatch !== plan.capabilities.atomicBatch) {
+        throw new RemoteError('CONFLICT', 'The remote transport, capabilities or authenticated identity changed after the preview (for example a credential, gh account or installation change). Create a fresh plan.');
+      }
       const view = await this.inspect(plan.context, remote, deadline);
       if (inspectedFingerprint(view) !== plan.fingerprint) throw new RemoteError('CONFLICT', 'The local files, remote files, ignore rules, or baseline changed after the preview. Create a fresh plan.');
       const nextState = this.nextState(plan.context, view, plan);
@@ -473,6 +534,6 @@ export class SyncService {
           ...(uncertain ? { uncertain_path: uncertain } : {}), baseline_saved: saved,
         });
       } finally { for (const transfer of transfers) transfer.data.fill(0); }
-    })), this.config.remoteTimeoutMs + 5_000, cancellation);
+    })), lockWait, cancellation), lockWait, cancellation);
   }
 }

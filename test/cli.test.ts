@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const bundle = path.join(root, 'dist', 'remote.mjs');
+// Commands that store or read credentials run the same CLI code through a test entry with a file-backed test key
+// protector, so the suite never writes to the developer's or CI runner's real OS credential store.
+const testEntry = fileURLToPath(new URL('./helpers/cli-entry.js', import.meta.url));
+type Entry = 'bundle' | 'test';
 
 interface Output { readonly status: number; readonly stdout: string; readonly stderr: string }
 
@@ -28,10 +32,11 @@ async function fixture(t: TestContext, secrets: readonly string[] = []) {
   delete env.NODE_OPTIONS;
   // A regression must never route a loopback fixture through an external proxy.
   Object.assign(env, { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost,::1', NODE_USE_ENV_PROXY: '0' });
+  env.TEST_KEY_PROTECTOR_DIR = path.join(base, 'test key protector');
 
-  async function run(args: readonly string[], input = ''): Promise<Output> {
+  async function run(args: readonly string[], input = '', entry: Entry = 'bundle'): Promise<Output> {
     const output = await new Promise<Output>((resolve, reject) => {
-      const child = execFile(process.execPath, [bundle, '--config', config, ...args], {
+      const child = execFile(process.execPath, [entry === 'bundle' ? bundle : testEntry, '--config', config, ...args], {
         cwd: workspace, env, encoding: 'utf8', timeout: 30_000, maxBuffer: 1_048_576, windowsHide: true,
       }, (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') reject(error);
@@ -50,8 +55,8 @@ async function fixture(t: TestContext, secrets: readonly string[] = []) {
     return output;
   }
 
-  async function success(args: readonly string[], input = ''): Promise<Record<string, unknown>> {
-    const result = await run(args, input);
+  async function success(args: readonly string[], input = '', entry: Entry = 'bundle'): Promise<Record<string, unknown>> {
+    const result = await run(args, input, entry);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '', 'Successful CLI commands emit no unexpected diagnostics');
     return JSON.parse(result.stdout) as Record<string, unknown>;
@@ -96,12 +101,19 @@ test('bundled operator CLI manages a private project and denies push before conn
   };
   const added = await context.success(['remote', 'add', 'origin'], JSON.stringify(remote));
   assert.deepEqual(added.added, { name: 'origin', type: 'github', credential: 'fixture-gh' });
-  const saved = await context.success(['credential', 'set', 'fixture-gh'], JSON.stringify({ type: 'github', token }));
-  assert.deepEqual(saved.saved, { name: 'fixture-gh', type: 'github' });
-  const listed = await context.success(['credential', 'list']);
-  assert.deepEqual(listed.credentials, [{ name: 'fixture-gh', type: 'github' }]);
-  assert((await readFile(path.join(context.profile, 'credentials.json'), 'utf8')).includes(token), 'The CLI persists the submitted credential separately');
+  const saved = await context.success(['credential', 'set', 'fixture-gh'], JSON.stringify({ type: 'github', token }), 'test');
+  assert.deepEqual(saved.saved, { name: 'fixture-gh', type: 'github', replaced: false, storage: 'test-file' });
+  const listed = await context.success(['credential', 'list'], '', 'test');
+  assert.deepEqual((listed.credentials as { name: string; type: string }[]).map(({ name, type }) => ({ name, type })), [{ name: 'fixture-gh', type: 'github' }]);
+  for (const entry of await readdir(context.profile, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) assert(!(await readFile(path.join(entry.parentPath, entry.name))).includes(token), `No file in the home holds the token in plaintext: ${entry.name}`);
+  }
+  assert(!(await readFile(path.join(context.profile, 'credentials.vault.json'), 'utf8')).includes(token), 'The vault holds ciphertext only');
   assert(!(await readFile(context.config, 'utf8')).includes(token), 'The connection configuration contains references only');
+  // The production bundle never opens a vault created by a test backend.
+  const foreign = await context.run(['credential', 'list']);
+  assert.equal(foreign.status, 1);
+  assert.match(foreign.stderr, /NOT_SUPPORTED: This credential vault is protected by an unsupported backend/u);
 
   const project = await context.success(['project', 'add', 'sample', '--local', context.workspace, '--remote', 'origin']);
   assert.deepEqual(project.added, { name: 'sample', localPath: context.workspace, remote: 'origin', allowPull: true, allowPush: false });
@@ -127,9 +139,9 @@ test('bundled operator CLI manages a private project and denies push before conn
   assert.equal(connections, 0, 'Permission denial precedes even a transport connection');
   assert.equal(requests, 0);
 
-  assert.deepEqual(await context.success(['credential', 'remove', 'fixture-gh']), { removed: true, name: 'fixture-gh' });
-  assert.deepEqual((await context.success(['credential', 'list'])).credentials, []);
-  assert(!(await readFile(path.join(context.profile, 'credentials.json'), 'utf8')).includes(token));
+  assert.deepEqual(await context.success(['credential', 'remove', 'fixture-gh'], '', 'test'), { removed: true, name: 'fixture-gh' });
+  assert.deepEqual((await context.success(['credential', 'list'], '', 'test')).credentials, []);
+  assert(!(await readFile(path.join(context.profile, 'credentials.vault.json'), 'utf8')).includes(token));
   assert.equal(connections, 0, 'Administrative profile commands do not contact providers');
 });
 
@@ -138,16 +150,16 @@ test('bundled CLI errors reject invalid secrets and unknown commands without MCP
   const context = await fixture(t, [token]);
   await context.success(['init']);
 
-  const malformed = await context.run(['credential', 'set', 'invalid'], `{"type":"github","token":"${token}"`);
+  const malformed = await context.run(['credential', 'set', 'invalid'], `{"type":"github","token":"${token}"`, 'test');
   assert.equal(malformed.status, 1);
   assert.equal(malformed.stdout, '');
   assert.match(malformed.stderr, /INVALID_ARGUMENT: Stdin must contain one valid JSON object/);
 
-  const unsupported = await context.run(['credential', 'set', 'invalid'], JSON.stringify({ type: 'github', token, extra: token }));
+  const unsupported = await context.run(['credential', 'set', 'invalid'], JSON.stringify({ type: 'github', token, extra: token }), 'test');
   assert.equal(unsupported.status, 1);
   assert.equal(unsupported.stdout, '');
   assert.match(unsupported.stderr, /INVALID_CONFIG: The credential contains an unsupported field/);
-  assert.deepEqual((await context.success(['credential', 'list'])).credentials, []);
+  assert.deepEqual((await context.success(['credential', 'list'], '', 'test')).credentials, []);
 
   const initialize = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'unexpected-mcp-client', version: '1.0.0' },

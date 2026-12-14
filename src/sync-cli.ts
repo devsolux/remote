@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import type { RuntimeConfig } from './config.js';
 import { RemoteError } from './errors.js';
 import { PathPolicy } from './path-policy.js';
+import type { KeyProtector } from './secure-store.js';
 import { SyncService } from './sync.js';
 
 function pageNumber(value: string | undefined, fallback: number): number {
@@ -10,7 +11,7 @@ function pageNumber(value: string | undefined, fallback: number): number {
   return Number(value);
 }
 
-export async function runSyncCommand(args: string[], config: RuntimeConfig): Promise<boolean> {
+export async function runSyncCommand(args: string[], config: RuntimeConfig, options: { protector?: KeyProtector } = {}): Promise<boolean> {
   const command = args[0];
   if (command !== 'status' && command !== 'push' && command !== 'pull') return false;
   const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
@@ -20,7 +21,7 @@ export async function runSyncCommand(args: string[], config: RuntimeConfig): Pro
   if (positionals.length !== 1) throw new RemoteError('INVALID_ARGUMENT', `Usage: ${command} PROJECT${command === 'status' ? ' [--offset N] [--limit N]' : ' [--apply] [--overwrite-conflicts] [--message TEXT]'}`);
   if (command === 'status' && (values.apply || values['overwrite-conflicts'] || values.message !== undefined)) throw new RemoteError('INVALID_ARGUMENT', 'status only accepts --offset and --limit.');
   if (command !== 'status' && (values.offset !== undefined || values.limit !== undefined)) throw new RemoteError('INVALID_ARGUMENT', 'push and pull print the complete plan; --offset and --limit are only available for status.');
-  const runtime = new SyncService(config, new PathPolicy(config));
+  const runtime = new SyncService(config, new PathPolicy(config), options.protector ? { protector: options.protector } : {});
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel);

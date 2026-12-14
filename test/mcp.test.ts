@@ -48,6 +48,12 @@ test('real stdio handshake, strict inputs, file workflow and authority gates', {
     assert(listed.tools.some(tool => tool.name === name), `Missing remote workflow tool: ${name}`);
   }
   assert(!listed.tools.some(tool => tool.name === 'set_config_value' || tool.name === 'kill_process'));
+  // Credential administration and the internal gh runner are operator-only: no tool names them or accepts secrets.
+  for (const tool of listed.tools) {
+    assert(!/credential|secret|token|keychain|vault|migrate|doctor|github_cli|\bgh\b/iu.test(tool.name), tool.name);
+    const properties = Object.keys((tool.inputSchema.properties ?? {}) as Record<string, unknown>);
+    assert(!properties.some(property => /password|token|secret|private_?key|passphrase|credential/iu.test(property)), `${tool.name} accepts no secret input`);
+  }
   assert(listed.tools.every(tool => tool.inputSchema.type === 'object' && tool.outputSchema?.type === 'object'));
   const configResult = resultData(await client.callTool({ name: 'get_config', arguments: {} }));
   assert.equal(configResult.execution_allowed, false);

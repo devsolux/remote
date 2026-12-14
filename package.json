@@ -46,6 +46,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.1189.0",
+    "@aws-sdk/credential-provider-ini": "3.973.35",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "24.19.5",
     "@types/ssh2": "1.15.6",
@@ -53,6 +54,7 @@
     "basic-ftp": "6.2.6",
     "esbuild": "0.28.2",
     "ignore": "7.0.17",
+    "node-ssh": "14.0.0",
     "ssh2": "1.17.0",
     "typescript": "7.0.2",
     "zod": "4.6.7"

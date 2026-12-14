@@ -1,9 +1,11 @@
 import { validateConfigDocument, validateRemoteDefinition, type ConfigDocument } from './config.js';
 import { RemoteError } from './errors.js';
+import { runDoctor } from './doctor.js';
 import {
   CredentialStore, readPrivateJson, resolveProfilePaths, validateCredential, validateProfileName,
   withPrivateLock, writePrivateJson, type ProfilePathOptions, type ProfilePaths,
 } from './profile-store.js';
+import type { KeyProtector } from './secure-store.js';
 
 type InputStream = AsyncIterable<string | Uint8Array> & { readonly isTTY?: boolean };
 
@@ -11,6 +13,8 @@ export interface AdminCommandOptions extends ProfilePathOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly stdin?: InputStream | string;
   readonly stdout?: { write(chunk: string): unknown };
+  /** In-process test seam only; the published entry point always uses the platform's OS credential store. */
+  readonly protector?: KeyProtector;
 }
 
 async function stdinJson(input: InputStream | string, maxBytes: number): Promise<unknown> {
@@ -79,12 +83,18 @@ function projectArguments(args: readonly string[]): { localPath: string; remote:
   return { localPath, remote, allowPull: true, allowPush };
 }
 
-/** Operator CLI only. Does not exit the process, start an MCP server, or contact providers. */
+/** Operator CLI only. Does not exit the process or start an MCP server; only doctor contacts a provider (read-only gh auth status). */
 export async function runAdminCommand(args: string[], options: AdminCommandOptions = {}): Promise<boolean> {
   const command = args[0];
-  if (command !== 'init' && command !== 'remote' && command !== 'project' && command !== 'credential') return false;
+  if (command !== 'init' && command !== 'remote' && command !== 'project' && command !== 'credential' && command !== 'doctor') return false;
   const locations = resolveProfilePaths(options.env ?? process.env, options);
   const input = options.stdin ?? process.stdin;
+  const store = () => new CredentialStore(locations.dataDirectory, options.protector ? { protector: options.protector } : {});
+  if (command === 'doctor') {
+    if (args.length !== 1) usage('Usage: doctor');
+    output(options, await runDoctor(locations, { store: store(), env: options.env ?? process.env }));
+    return true;
+  }
   if (command === 'init') {
     if (args.length !== 1 && !(args.length === 2 && args[1] === '--allow-write')) usage('Usage: init [--allow-write]');
     let initialized = false;
@@ -110,13 +120,13 @@ export async function runAdminCommand(args: string[], options: AdminCommandOptio
     validateProfileName(name);
     const remote = validateRemoteDefinition(await stdinJson(input, 65_536));
     // Mirror credential set: a saved credential of another type would only fail at the first sync.
-    const saved = (await new CredentialStore(locations.dataDirectory).list()).find(item => item.name === remote.credential);
+    const saved = remote.credential === undefined ? undefined : (await store().list()).find(item => item.name === remote.credential);
     if (saved && saved.type !== remote.type) throw new RemoteError('INVALID_CONFIG', 'The saved credential with that name has a different type than this remote.');
     await updateConfig(locations, current => {
       if (Object.hasOwn(current.remotes ?? {}, name)) throw new RemoteError('CONFLICT', 'That remote name already exists. Edit the operator config deliberately to change it.');
       return { ...current, remotes: { ...current.remotes, [name]: remote } };
     });
-    output(options, { added: { name, type: remote.type, credential: remote.credential } });
+    output(options, { added: { name, type: remote.type, ...(remote.credential === undefined ? {} : { credential: remote.credential }) } });
     return true;
   }
   if (command === 'project') {
@@ -136,9 +146,9 @@ export async function runAdminCommand(args: string[], options: AdminCommandOptio
     output(options, { added: { name, ...project } });
     return true;
   }
-  const credentials = new CredentialStore(locations.dataDirectory);
+  const credentials = store();
   if (action === 'list' && args.length === 2) {
-    output(options, { credentials: await credentials.list() });
+    output(options, { storage: credentials.backend, credentials: await credentials.list() });
     return true;
   }
   if ((action !== 'set' && action !== 'remove') || args.length !== 3) usage('Usage: credential set NAME < credential.json | credential list | credential remove NAME');
@@ -153,7 +163,7 @@ export async function runAdminCommand(args: string[], options: AdminCommandOptio
   if (Object.values(config.remotes ?? {}).some(remote => remote.credential === name && remote.type !== credential.type)) {
     throw new RemoteError('INVALID_CONFIG', 'The credential type does not match a remote that references this name.');
   }
-  await credentials.set(name, credential);
-  output(options, { saved: { name, type: credential.type } });
+  const { replaced } = await credentials.set(name, credential);
+  output(options, { saved: { name, type: credential.type, replaced, storage: credentials.backend } });
   return true;
 }

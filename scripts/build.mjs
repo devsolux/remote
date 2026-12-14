@@ -85,6 +85,23 @@ const sharedAwsLicense = new Set([
   '@aws-sdk/credential-provider-login@3.972.96',
   '@aws-sdk/nested-clients@3.998.7',
 ]);
+// These exact packages declare MIT in package.json and README but publish no license file, upstream included
+// (https://github.com/xxorax/node-shell-escape). The notice reproduces the standard MIT terms for the declared authors.
+// Keep this allowlist versioned so a dependency update requires another review.
+const declaredMitWithoutText = new Set(['shell-escape@0.2.0']);
+const MIT_TERMS = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+`;
 for (const location of [...packages].sort()) {
   const directory = resolve(root, location);
   const pkg = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
@@ -93,11 +110,16 @@ for (const location of [...packages].sort()) {
     .map(entry => entry.name).sort();
   const usesSharedLicense = files.length === 0 && sharedAwsLicense.has(`${pkg.name}@${pkg.version}`)
     && pkg.license === 'Apache-2.0' && pkg.repository?.url === 'https://github.com/aws/aws-sdk-js-v3.git';
-  assert(files.length > 0 || usesSharedLicense, `Missing license text for bundled package ${location}`);
+  const declaredMit = files.length === 0 && declaredMitWithoutText.has(`${pkg.name}@${pkg.version}`) && pkg.license === 'MIT';
+  assert(files.length > 0 || usesSharedLicense || declaredMit, `Missing license text for bundled package ${location}`);
   const licenseType = license => typeof license === 'string' ? license : license?.type;
   const license = licenseType(pkg.license) ?? pkg.licenses?.map(licenseType).filter(Boolean).join(', ') ?? 'see below';
   notices.push(`\n${'='.repeat(72)}\n${pkg.name}@${pkg.version} (${license})\nSource: ${location}\n${'='.repeat(72)}\n`);
   for (const file of files) notices.push(`--- ${file} ---\n${await readFile(resolve(directory, file), 'utf8')}`);
+  if (declaredMit) {
+    const authors = (Array.isArray(pkg.author) ? pkg.author : [pkg.author]).filter(Boolean).map(author => typeof author === 'string' ? author.replace(/\s*<[^>]*>/gu, '') : author.name);
+    notices.push(`--- MIT, as declared in package.json and README (no license file is published) ---\nCopyright (c) ${authors.join(', ')}\n\n${MIT_TERMS}`);
+  }
   if (usesSharedLicense) {
     notices.push('--- Shared AWS SDK repository LICENSE, distributed by @aws-sdk/core ---\n'
       + 'Upstream: https://github.com/aws/aws-sdk-js-v3/blob/main/LICENSE\n'

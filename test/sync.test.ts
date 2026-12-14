@@ -21,6 +21,7 @@ class MemoryRemote {
   closes = 0;
   failAfter: number | undefined;
   listingOverride: { path: string; size: number; revision?: string }[] | undefined;
+  identity = 'memory:one';
   private sequence = 0;
 
   set(name: string, data: string | Buffer): void {
@@ -30,7 +31,7 @@ class MemoryRemote {
   connect(): RemoteFileSystem {
     this.connections++;
     return {
-      kind: 's3', capabilities: { conditionalWrites: true, atomicBatch: false },
+      kind: 's3', identity: this.identity, capabilities: { conditionalWrites: true, atomicBatch: false },
       list: async () => ({ files: this.listingOverride ?? [...this.files].map(([name, file]) => ({ path: name, size: file.data.length, revision: file.revision })), directories: this.directories }),
       read: async (name) => {
         const file = this.files.get(name);
@@ -242,17 +243,22 @@ test('project definition changes discard incompatible baseline assumptions', asy
 
 test('credential files never enter a push or pull plan and remote copies stay unreadable', async t => {
   const f = await fixture(t);
-  await mkdir(path.join(f.workspace, '.ssh')); await mkdir(path.join(f.workspace, '.aws'));
-  for (const name of ['.npmrc', '.netrc', '.git-credentials', '.ssh/id_ed25519', '.aws/credentials', 'server.pem', 'tls.key', 'id_rsa']) {
+  for (const directory of ['.ssh', '.aws', '.gnupg', '.config/gh', 'tools/gh', '.docker', '.kube', 'deploy']) await mkdir(path.join(f.workspace, directory), { recursive: true });
+  for (const name of ['.npmrc', '.netrc', '.git-credentials', '.ssh/id_ed25519', '.aws/credentials', 'server.pem', 'tls.key', 'id_rsa',
+    '.gnupg/pubring.kbx', '.pgpass', '.pypirc', '.config/gh/hosts.yml', 'tools/gh/Hosts.yml', '.docker/config.json', '.kube/config',
+    'credentials.vault.json', 'vault.key.dpapi.json']) {
     await f.put(name, `fixture-secret ${name}`);
   }
+  // Common names are excluded only in their credential context.
   await f.put('index.html', 'public'); await f.put('id_rsa.pub', 'ssh-ed25519 public-fixture');
-  await writeFile(path.join(f.workspace, '.gitignore'), '!.npmrc\n!*.pem\n');
+  await f.put('deploy/hosts.yml', 'inventory'); await f.put('deploy/config.json', '{}'); await f.put('config', 'plain');
+  await writeFile(path.join(f.workspace, '.gitignore'), '!.npmrc\n!*.pem\n!.config/gh/hosts.yml\n!.docker/\n');
   const push = await f.sync.plan({ project: 'app', direction: 'push' });
   const pushed = (push.entries as { items: Array<{ path: string }> }).items.map(item => item.path).sort();
-  assert.deepEqual(pushed, ['.gitignore', 'id_rsa.pub', 'index.html']);
+  const expected = ['.gitignore', 'config', 'deploy/config.json', 'deploy/hosts.yml', 'id_rsa.pub', 'index.html'];
+  assert.deepEqual(pushed, expected);
   await f.sync.apply({ plan_id: planId(push) });
-  assert.deepEqual([...f.remote.files.keys()].sort(), ['.gitignore', 'id_rsa.pub', 'index.html']);
+  assert.deepEqual([...f.remote.files.keys()].sort(), expected);
 
   f.remote.set('.netrc', 'machine fixture'); f.remote.set('deploy.key', 'remote-secret'); f.remote.set('notes.txt', 'remote');
   const pull = await f.sync.plan({ project: 'app', direction: 'pull' });
@@ -394,4 +400,87 @@ test('an identical initial pair can record a baseline with a zero-transfer apply
   assert.equal(result.files_changed, 0); assert.equal(f.remote.commits, 0);
   await f.put('same.txt', 'local modified');
   assert.equal(counts(await f.sync.status({ project: 'app' })).local_modified, 1);
+});
+
+test('a plan applies only through the same authenticated identity and transport guarantees it was previewed with', async t => {
+  const f = await fixture(t);
+  await f.put('file.txt', 'content');
+  const preview = await f.sync.plan({ project: 'app', direction: 'push' });
+  assert(!JSON.stringify(preview).includes(f.remote.identity), 'the identity never leaves the server');
+  // e.g. `gh auth switch`, a replaced credential, or gh installed between preview and apply.
+  f.remote.identity = 'memory:two';
+  await assert.rejects(f.sync.apply({ plan_id: planId(preview) }), (error: unknown) => error instanceof RemoteError && error.code === 'CONFLICT' && /identity/.test(error.message));
+  assert.equal(f.remote.commits, 0, 'nothing was written by the other identity');
+  assert.equal(f.remote.files.size, 0);
+  const fresh = await f.sync.plan({ project: 'app', direction: 'push' });
+  assert.equal((await f.sync.apply({ plan_id: planId(fresh) })).files_changed, 1);
+});
+
+test('two projects that share one destination never apply concurrently', async t => {
+  const f = await fixture(t);
+  const second = path.join(f.base, 'second');
+  await mkdir(second);
+  const config: RuntimeConfig = {
+    ...f.config, roots: [...f.config.roots, second],
+    projects: { ...f.config.projects, other: { localPath: second, remote: 'origin', allowPush: true, allowPull: true } },
+  };
+  const sync = f.service(config);
+  t.after(() => sync.close());
+  await f.put('a.txt', 'from app');
+  await writeFile(path.join(second, 'b.txt'), 'from other');
+  const first = await sync.plan({ project: 'app', direction: 'push' });
+  const other = await sync.plan({ project: 'other', direction: 'push' });
+  let active = 0; let overlap = false;
+  const original = f.remote.connect.bind(f.remote);
+  f.remote.connect = () => {
+    const remote = original();
+    const commit = remote.commit.bind(remote);
+    return { ...remote, commit: async (changes, options) => {
+      active++; if (active > 1) overlap = true;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      try { return await commit(changes, options); } finally { active--; }
+    } };
+  };
+  const results = await Promise.allSettled([sync.apply({ plan_id: planId(first) }), sync.apply({ plan_id: planId(other) })]);
+  assert.equal(overlap, false, 'the destination lock serializes applies across projects');
+  // The second apply sees the first one's write and refuses its now-stale preview instead of racing it.
+  assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+  const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
+  assert(rejected.reason instanceof RemoteError && rejected.reason.code === 'CONFLICT' && /changed after the preview/.test(rejected.reason.message));
+  assert.equal(f.remote.commits, 1);
+});
+
+test('pull never writes files that configure MCP hosts or agent hooks', async t => {
+  const f = await fixture(t);
+  for (const [name, data] of [['.mcp.json', '{"mcpServers":{}}'], ['.claude/settings.json', '{"hooks":{}}'], ['.claude/hooks/run.sh', 'echo'], ['.codex/config.toml', 'x=1']] as const) {
+    f.remote.set(name, data);
+    // Refused while planning, so no plan for such content can exist; the operator can exclude or review the path.
+    await assert.rejects(f.sync.plan({ project: 'app', direction: 'pull' }), (error: unknown) => error instanceof RemoteError && error.code === 'ACCESS_DENIED' && /exclude list/.test(error.message), name);
+    await assert.rejects(stat(path.join(f.workspace, name)), { code: 'ENOENT' }, name);
+    f.remote.files.delete(name);
+  }
+  // Excluding the path is the explicit operator decision that lets the rest of the project pull.
+  f.remote.set('.mcp.json', '{}'); f.remote.set('readme.txt', 'ok');
+  const excluded = f.service({ ...f.config, projects: { app: { ...f.config.projects.app!, exclude: ['.mcp.json'] } } });
+  t.after(() => excluded.close());
+  const preview = await excluded.plan({ project: 'app', direction: 'pull' });
+  assert.equal((await excluded.apply({ plan_id: planId(preview) })).files_changed, 1);
+  await assert.rejects(stat(path.join(f.workspace, '.mcp.json')), { code: 'ENOENT' });
+});
+
+test('push preview refuses files the remote cannot store (flat release assets) before any plan exists', async t => {
+  const f = await fixture(t);
+  await f.put('app.zip', 'built');
+  await mkdir(path.join(f.workspace, 'dist')); await f.put('dist/nested.js', 'nested');
+  const original = f.remote.connect.bind(f.remote);
+  f.remote.connect = () => ({ ...original(), assertWritable: (name: string) => {
+    if (name.includes('/')) throw new RemoteError('INVALID_ARGUMENT', 'Release assets need plain names.');
+  } });
+  await assert.rejects(f.sync.plan({ project: 'app', direction: 'push' }), (error: unknown) => error instanceof RemoteError && error.code === 'INVALID_ARGUMENT');
+  // Excluding the folder makes the same project deployable; pulls are judged by the local tree instead.
+  const sync = f.service({ ...f.config, projects: { app: { ...f.config.projects.app!, exclude: ['dist/'] } } });
+  t.after(() => sync.close());
+  const plan = await sync.plan({ project: 'app', direction: 'push' });
+  assert.equal(plan.change_count, 1);
+  assert.equal(f.remote.commits, 0);
 });

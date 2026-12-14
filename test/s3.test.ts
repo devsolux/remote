@@ -184,3 +184,34 @@ test('S3 endpoint security, deadlines, cancellation, and close remain determinis
   assert.equal(client.destroyed, 1);
   await assert.rejects(remote.list(), code('IO_ERROR'));
 });
+
+test('S3 named AWS profiles go only to AWS endpoints; expired or broken credentials fail before any request', async () => {
+  const client = new FakeS3(() => ({ Contents: [], IsTruncated: false }));
+  const profile: S3Definition = { type: 's3', bucket: 'project-bucket', region: 'eu-central-1', awsProfile: 'deploy' };
+  const requested: string[] = [];
+  const provider = (name: string) => { requested.push(name); return async () => ({ accessKeyId: 'profile-key', secretAccessKey: 'profile-secret-never-printed' }); };
+  const remote = await connectS3(profile, undefined, limits, { client, profileProvider: provider });
+  assert.equal(remote.identity, 's3:profile:deploy');
+  assert.deepEqual(requested, ['deploy']);
+  await remote.close();
+  // A custom S3-compatible endpoint never receives the operator's AWS identity.
+  for (const endpoint of ['https://minio.example.test', 'https://s3.amazonaws.com.evil.example', 'http://s3.eu-central-1.amazonaws.com']) {
+    await assert.rejects(connectS3({ ...profile, endpoint, allowInsecure: true }, undefined, limits, { client, profileProvider: provider }), code('INVALID_CONFIG'), endpoint);
+  }
+  assert.deepEqual(requested, ['deploy'], 'the profile is not even resolved for a refused endpoint');
+  await (await connectS3({ ...profile, endpoint: 'https://s3.eu-central-1.amazonaws.com' }, undefined, limits, { client, profileProvider: provider })).close();
+  await assert.rejects(connectS3({ ...profile, credential: 's3-test' }, credential, limits, { client }), code('INVALID_CONFIG'));
+  await assert.rejects(connectS3({ type: 's3', bucket: 'project-bucket', region: 'eu-central-1' }, undefined, limits, { client }), code('INVALID_CONFIG'));
+  await assert.rejects(connectS3(profile, undefined, limits, { client, profileProvider: () => async () => { throw new Error(`profile error ${credential.secretAccessKey}`); } }),
+    (error: unknown) => code('ACCESS_DENIED')(error) && !(error as Error).message.includes(credential.secretAccessKey));
+  const past = new Date(Date.now() - 60_000);
+  await assert.rejects(connectS3(profile, undefined, limits, { client, profileProvider: () => async () => ({ accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c', expiration: past }) }),
+    (error: unknown) => error instanceof RemoteError && /expired/.test(error.message));
+  await assert.rejects(connectS3(definition, { ...credential, sessionToken: 'session', expiration: past.toISOString() }, limits, { client }),
+    (error: unknown) => error instanceof RemoteError && /expired/.test(error.message));
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  const temporary = await connectS3(definition, { ...credential, sessionToken: 'session', expiration: future }, limits, { client });
+  assert.match(temporary.identity, /^s3:credential:[0-9a-f]{32}$/u);
+  assert.equal(client.requests.length, 0, 'connecting performs no S3 request');
+  await temporary.close();
+});
