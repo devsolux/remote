@@ -1,6 +1,6 @@
 # Verification record
 
-## Unreleased: one long-lived Windows ACL checker (2026-12-14)
+## 2.3.0: one long-lived Windows ACL checker, not yet run on Windows (2026-12-14)
 
 Windows private storage ACL checks now go through one long-lived PowerShell
 process. **This has not run on Windows**; the real checker runs only in the
@@ -13,6 +13,7 @@ Windows-only tests. On macOS 27.2.1 ARM64 with Node 24.24.0:
 | `test/windows-acl.test.ts` | 10 tests, 1.6 s, against a fake checker speaking the same line protocol: 30 checks served by one process with refusals intact; idle stop and restart; Node exits with an idle checker; a silent, exiting, garbled or wrong-id checker replaced by one process per check; one-process checks fail closed (no answer is a timeout, anything but `ok` refuses, a start failure refuses); paths with Unicode, quotes and a line break arrive exactly as one request |
 | Mutation checks | Three deliberate breaks were each caught: not unreferencing the checker (Node stayed running), accepting an answer with another request's id, and treating a missing verdict as a pass. The source was restored afterwards |
 | Script comparison | Diffed against the 2.2.0 script: the ACL checks are unchanged; only the request loop, the verdict lines and a refusal of unknown actions are new |
+| Release 2.3.0 (after the version bump) | `make ci` exit 0 with the same totals; `node plugin/dist/remote.mjs --version` prints `Remote MCP 2.3.0`; `make dist` built `.build/remote-plugin-2.3.0.zip` with 23 files and its SHA-256 sidecar verified with `shasum -a 256 -c` |
 
 ## 2.2.0: Windows fixes, not yet run on Windows (2026-12-14)
 

@@ -64,9 +64,10 @@ stdio MCP client.
 
 > [!WARNING]
 > Windows is not verified yet. Version 2.2.0 fixes the failures from the first
-> Windows test run, but those fixes have not run on Windows. macOS passes the full
-> suite, and Linux passed it on GitHub's Ubuntu runner for 2.1.0. See the
-> [changelog](CHANGELOG.md) for the known issues.
+> Windows test run and 2.3.0 makes private storage checks fast there, but neither
+> change has run on Windows. macOS passes the full suite, and Linux passed it on
+> GitHub's Ubuntu runner for 2.1.0. See the [changelog](CHANGELOG.md) for the
+> known issues.
 
 Local file tools work without any of the optional components, without a network
 connection and without a credential store.
@@ -158,17 +159,17 @@ changes. For a fixed, checksum-verified version, use a
 [release](https://github.com/devsolux/remote/releases) ZIP:
 
 ```bash
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.2.0/remote-plugin-2.2.0.zip
-curl -fLO https://github.com/devsolux/remote/releases/download/v2.2.0/remote-plugin-2.2.0.zip.sha256
-shasum -a 256 -c remote-plugin-2.2.0.zip.sha256
-unzip remote-plugin-2.2.0.zip
-claude plugin marketplace add ./remote-plugin-2.2.0
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.3.0/remote-plugin-2.3.0.zip
+curl -fLO https://github.com/devsolux/remote/releases/download/v2.3.0/remote-plugin-2.3.0.zip.sha256
+shasum -a 256 -c remote-plugin-2.3.0.zip.sha256
+unzip remote-plugin-2.3.0.zip
+claude plugin marketplace add ./remote-plugin-2.3.0
 ```
 
 Keep the extracted folder in place. It has the repository's layout, so Codex
-registers it the same way (`codex plugin marketplace add ./remote-plugin-2.2.0`)
+registers it the same way (`codex plugin marketplace add ./remote-plugin-2.3.0`)
 and Antigravity installs its plugin folder
-(`agy plugin install ./remote-plugin-2.2.0/plugin`).
+(`agy plugin install ./remote-plugin-2.3.0/plugin`).
 
 ## Quick start
 

@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 — 2026-12-14
+
+Faster private storage checks on Windows. The tools, configuration and
+credentials are unchanged from 2.2.0.
+
+### Known issues
+
+- Windows is still unverified: neither the 2.2.0 fixes nor this change has run on
+  Windows. If the long-lived checker does not answer there, the first check waits
+  up to 15 seconds, then that check and every later one fall back to the 2.2.0
+  behaviour (one PowerShell process each, about a second), so commands are slow
+  but still correct.
+
+### Changes
 
 - Windows private storage is no longer slow. Each private file step needs an ACL
   check, and each check used to start Windows PowerShell (about a second; a JSON
