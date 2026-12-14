@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# The committed runtime (built by `make build`) is stored byte for byte and collapsed in GitHub diffs.
+dist/** -text linguist-generated=true

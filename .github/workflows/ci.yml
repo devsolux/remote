@@ -29,3 +29,7 @@ jobs:
       # macOS runs the real Keychain test in a throwaway keychain file; Windows runs the real DPAPI test.
       # The Linux Secret Service test is opt-in (TEST_SECRET_SERVICE=1) because it needs an unlocked keyring.
       - run: npm run check
+      # dist/ and the generated manifests are committed so the repository installs directly;
+      # the build above must reproduce them byte for byte.
+      - name: Committed generated files match the source
+        run: git diff --exit-code --stat

@@ -54,20 +54,23 @@ test('release archives round-trip with fixed modes and refuse unsafe entry names
   assert.throws(() => unzip(corrupt));
 });
 
-test('clean removes generated directories and leaves installed packages and configuration intact', async t => {
+test('clean removes generated directories and leaves installed packages, configuration and the committed runtime intact', async t => {
   const project = await scratch(t);
   const scripts = path.join(project, 'scripts');
   await mkdir(scripts);
   for (const name of ['archive.mjs', 'common.mjs', 'packages.mjs', 'manifest.mjs']) {
     await copyFile(path.join(root, 'scripts', name), path.join(scripts, name));
   }
-  const generated = ['.build', '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache', 'node_modules/.cache', 'probe/node_modules/.cache'];
+  const generated = ['.build', '.test-build', 'build', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache', 'node_modules/.cache', 'probe/node_modules/.cache'];
   for (const name of generated) {
     await mkdir(path.join(project, name), { recursive: true });
     await writeFile(path.join(project, name, 'generated'), 'output');
   }
   await writeFile(path.join(project, 'node_modules', 'installed'), 'dependency');
   await writeFile(path.join(project, '.env'), 'fixture');
+  // The committed runtime is not build output that clean may delete.
+  await mkdir(path.join(project, 'dist'));
+  await writeFile(path.join(project, 'dist', 'remote.mjs'), 'committed runtime');
 
   const clean = () => spawnSync(process.execPath, [path.join(scripts, 'archive.mjs'), 'clean'], { encoding: 'utf8' });
   const unmarked = clean();
@@ -77,7 +80,7 @@ test('clean removes generated directories and leaves installed packages and conf
 
   if (process.platform !== 'win32') {
     const external = await scratch(t);
-    const link = path.join(project, 'dist');
+    const link = path.join(project, 'coverage');
     await rm(link, { recursive: true });
     await symlink(external, link, 'dir');
     const unsafe = clean();
@@ -93,6 +96,7 @@ test('clean removes generated directories and leaves installed packages and conf
   for (const name of generated) await assert.rejects(lstat(path.join(project, name)), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(project, '.env'), 'utf8'), 'fixture');
   assert.equal(await readFile(path.join(project, 'node_modules', 'installed'), 'utf8'), 'dependency');
+  assert.equal(await readFile(path.join(project, 'dist', 'remote.mjs'), 'utf8'), 'committed runtime');
   assert.equal(clean().stdout.trim(), 'Nothing to clean.');
 });
 

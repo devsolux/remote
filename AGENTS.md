@@ -19,8 +19,8 @@ changing behavior.
 - Before starting, make sure `main` is current: `make github-pull` fast-forwards
   from `origin/main` and stops on divergence or a dirty tree.
 - Make logical commits: one coherent change per commit, with a message that says
-  what changed and why. Never commit secrets, `node_modules/`, `dist/`, `.build/`
-  or `.test-build/`.
+  what changed and why. Never commit secrets, `node_modules/`, `.build/` or
+  `.test-build/`.
 - Never force-push, rewrite published history, or delete branches or tags.
 - Commit, push, tag and publish releases only when the maintainer asks.
   Run `make publish-check` before any push.
@@ -41,9 +41,15 @@ changing behavior.
 
 `package.json` is the only version authority. To release a new version, change
 it and `CHANGELOG.md`, then run `make build`. Never hand-edit files that
-`make build` writes: `plugin.json`, `.claude-plugin/*.json`, the lockfile root
-version, `schemas/tools.json` and `SOURCE-MANIFEST.json`. Run `make build` after
-any source, test, doc or script change so the manifest stays current.
+`make build` writes: `dist/remote.mjs`, `dist/THIRD_PARTY_LICENSES.txt`,
+`plugin.json`, `.claude-plugin/*.json`, the lockfile root version,
+`schemas/tools.json` and `SOURCE-MANIFEST.json`. Run `make build` after any
+source, test, doc or script change so the manifest stays current.
+
+`dist/` is committed so hosts can install straight from
+`https://github.com/devsolux/remote`. Commit the rebuilt `dist/` in the same
+commit as the source change that produced it; CI fails when the committed files
+differ from a fresh build.
 
 ## Rules that must hold
 

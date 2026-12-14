@@ -12,9 +12,12 @@ marketplace root. It contains `.claude-plugin/`, `.agents/`, `plugin.json`,
 `mcp.json`, and `dist/remote.mjs`. For a source release, use the contents of the
 top-level directory as the repository root.
 
-Track source, tests, lockfiles, manifests, and documentation. `make dist` generates
-`dist/remote.mjs` and `dist/THIRD_PARTY_LICENSES.txt` and includes both in the ZIP.
-Use the extracted ZIP or build the checkout locally before installing its marketplace.
+Track source, tests, lockfiles, manifests, documentation, and the built runtime.
+`make build` writes `dist/remote.mjs` and `dist/THIRD_PARTY_LICENSES.txt`; commit
+them with the source change that produced them, so `main` installs directly from
+GitHub (`claude plugin marketplace add devsolux/remote`). CI rebuilds on every
+push and fails when the committed runtime, manifests or schemas differ from the
+build. `make dist` includes both files in the ZIP.
 
 ## Version authority and checks
 

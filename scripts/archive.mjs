@@ -7,8 +7,9 @@ import { checkManifest } from './manifest.mjs';
 
 const OUT = resolve(root, '.build');
 const MARKER = '.remote-build';
+// dist/ is committed (the repository installs directly from GitHub), so clean leaves it to make build.
 const CLEAN_DIRECTORIES = [
-  '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache',
+  '.test-build', 'build', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache',
   'node_modules/.cache', 'probe/node_modules/.cache',
 ];
 
