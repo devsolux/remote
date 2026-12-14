@@ -31,18 +31,24 @@ export async function onPath(name) {
   return null;
 }
 
+const HOST_FILES = [
+  '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
+  '.mcp.json', 'plugin.json', 'mcp.json',
+];
+const BUNDLE_FILES = ['dist/remote.mjs', 'dist/THIRD_PARTY_LICENSES.txt'];
+
 /** Complete source release: never private profiles, credentials, baselines, dependency trees, logs or caches. */
 export const RELEASE_ENTRIES = [
-  '.agents', '.claude-plugin', '.github', '.gitattributes', '.gitignore', '.mcp.json', '.npmrc',
-  'plugin.json', 'mcp.json', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.test.json',
+  ...HOST_FILES, '.gitattributes', '.gitignore', '.npmrc',
+  'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.test.json',
   'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'Makefile', 'remote.sh', 'SOURCE-MANIFEST.json',
   'probe/package.json', 'probe/package-lock.json', 'probe/sdk-client.mjs',
-  'src', 'test', 'scripts', 'schemas', 'docs', 'dist',
+  'src', 'test', 'scripts', 'schemas', 'docs', ...BUNDLE_FILES,
 ];
 /** Installable marketplace root: host manifests, the standalone runtime, notices, documentation and its self-check. */
 export const PLUGIN_ENTRIES = [
-  '.agents', '.claude-plugin', '.mcp.json', 'plugin.json', 'mcp.json', 'package.json',
-  'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'docs', 'dist', 'scripts/validate-packaging.mjs',
+  ...HOST_FILES, 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md',
+  'docs', ...BUNDLE_FILES, 'scripts/validate-packaging.mjs',
 ];
 /** Fixed modes keep archives identical across checkouts whose executable bits differ. */
 const EXECUTABLES = new Set(['dist/remote.mjs', 'remote.sh']);
@@ -51,7 +57,11 @@ const JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 /** Regular files under the given entries, sorted; links, devices and operating-system junk never enter a release. */
 export async function collectFiles(entries) {
   const files = [];
+  const seen = new Set();
   async function collect(relative) {
+    const key = relative.normalize('NFC').toLowerCase();
+    if (seen.has(key)) throw new Error(`Release path collides on case-insensitive filesystems: ${relative}`);
+    seen.add(key);
     const info = await lstat(resolve(root, relative));
     if (info.isSymbolicLink()) throw new Error(`Refusing to package a symbolic link: ${relative}`);
     if (info.isDirectory()) {

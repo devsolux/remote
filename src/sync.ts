@@ -116,10 +116,15 @@ function compare(local: Snapshot, remote: Snapshot, baseline: State): Comparison
   });
 }
 
-function page<T>(items: readonly T[], offset: number, limit: number, maxBytes: number): { items: T[]; total: number; offset: number; next_offset?: number } {
+function pagination(args: { offset?: number; limit?: number }): { offset: number; limit: number } {
+  const { offset = 0, limit = 200 } = args;
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
     throw new RemoteError('INVALID_ARGUMENT', 'offset must be nonnegative and limit must be between 1 and 1000.');
   }
+  return { offset, limit };
+}
+
+function page<T>(items: readonly T[], { offset, limit }: ReturnType<typeof pagination>, maxBytes: number): { items: T[]; total: number; offset: number; next_offset?: number } {
   const result: T[] = [];
   let bytes = 2;
   for (const item of items.slice(offset, offset + limit)) {
@@ -246,8 +251,9 @@ export class SyncService {
       total += content.data.length;
       files.set(item.path, { hash: sha256(content.data), size: content.data.length, revision: content.revision });
     }
-    assertPortableTree(allPaths);
-    return { files, ...(listing.revision !== undefined ? { revision: listing.revision } : {}) };
+    const directories = listing.directories ?? [];
+    assertPortableTree(allPaths, false, directories);
+    return { files, directories, ...(listing.revision !== undefined ? { revision: listing.revision } : {}) };
   }
 
   private async inspect(context: Context, remote: RemoteFileSystem, signal: AbortSignal): Promise<Inspected> {
@@ -260,6 +266,7 @@ export class SyncService {
 
   async status(args: { project: string; offset?: number; limit?: number }, signal?: AbortSignal): Promise<Json> {
     const context = this.context(args.project);
+    const bounds = pagination(args);
     return this.useRemote(context, signal, async (remote, deadline) => {
       const view = await this.inspect(context, remote, deadline);
       const counts = Object.fromEntries(['synced', 'local_only', 'remote_only', 'local_modified', 'remote_modified', 'local_deleted', 'remote_deleted', 'conflict'].map(status => [status, 0])) as Record<FileStatus, number>;
@@ -267,21 +274,22 @@ export class SyncService {
       return {
         project: context.name, provider: remote.kind, counts,
         baseline_reset: view.state.reset, deletions_propagated: false, capabilities: remote.capabilities,
-        files: page(view.comparisons, args.offset ?? 0, args.limit ?? 200, Math.max(512, this.config.maxOutputBytes - 2048)),
+        files: page(view.comparisons, bounds, Math.max(512, this.config.maxOutputBytes - 2048)),
       };
     });
   }
 
   async listRemote(args: { project: string; offset?: number; limit?: number }, signal?: AbortSignal): Promise<Json> {
     const context = this.context(args.project);
+    const bounds = pagination(args);
     return this.useRemote(context, signal, async (remote, deadline) => {
       const filter = await context.local.filter(context.project.exclude ?? [], deadline);
       const listing = await remote.list(deadline);
       if (listing.files.length > context.limits.maxFiles) throw new RemoteError('LIMIT_EXCEEDED', 'The remote exceeds maxSyncFiles.');
-      assertPortableTree(listing.files.map(file => file.path));
+      assertPortableTree(listing.files.map(file => file.path), false, listing.directories);
       const files = listing.files.filter(file => !filter.excludes(file.path)).sort((a, b) => a.path.localeCompare(b.path, 'en'));
       return { project: context.name, provider: remote.kind, revision: listing.revision ?? null,
-        files: page(files, args.offset ?? 0, args.limit ?? 200, Math.max(512, this.config.maxOutputBytes - 1024)) };
+        files: page(files, bounds, Math.max(512, this.config.maxOutputBytes - 1024)) };
     });
   }
 
@@ -376,6 +384,7 @@ export class SyncService {
 
   planDetails(args: { plan_id: string; offset?: number; limit?: number }): Json {
     const plan = this.getPlan(args.plan_id);
+    const bounds = pagination(args);
     const entries = [
       ...plan.changes.map(change => ({ ...change, kind: 'change' })),
       ...plan.conflicts.map(file => ({ path: file, kind: 'conflict' })),
@@ -387,7 +396,7 @@ export class SyncService {
       overwrite_count: plan.changes.filter(change => change.resolves_conflict).length, skipped_count: plan.skipped.length,
       transfer_bytes: plan.changes.reduce((sum, change) => sum + change.bytes, 0),
       baseline_reset: plan.baselineReset, deletions_propagated: false, capabilities: plan.capabilities,
-      entries: page(entries, args.offset ?? 0, args.limit ?? 200, Math.max(512, this.config.maxOutputBytes - 2048)),
+      entries: page(entries, bounds, Math.max(512, this.config.maxOutputBytes - 2048)),
       next_step: plan.conflicts.length > 0 ? 'Resolve the conflicting files and create a fresh preview.' : 'Review all pages, then call sync_apply with this plan_id. The plan is valid only in this server session.',
     };
   }
@@ -407,31 +416,37 @@ export class SyncService {
     this.plans.delete(plan.id); // Single use, including errors; a retry always needs a new preview.
     this.permitted(plan.context, plan.direction);
     if (plan.conflicts.length > 0) throw new RemoteError('CONFLICT', 'This plan contains unresolved conflicts and cannot be applied.');
+    const cancellation = signal ? AbortSignal.any([signal, this.closing.signal]) : this.closing.signal;
     // Another apply for this project may hold the lock for up to its whole remote deadline.
     return withPrivateLock(plan.context.stateDirectory, () => serializeMutation(() => this.useRemote(plan.context, signal, async (remote, deadline) => {
       const view = await this.inspect(plan.context, remote, deadline);
       if (inspectedFingerprint(view) !== plan.fingerprint) throw new RemoteError('CONFLICT', 'The local files, remote files, ignore rules, or baseline changed after the preview. Create a fresh plan.');
       const nextState = this.nextState(plan.context, view, plan);
       const transfers: RemoteWrite[] = [];
-      for (const change of plan.changes) {
-        checkCancelled(deadline);
-        const source = plan.direction === 'push'
-          ? await plan.context.local.read(change.path, deadline)
-          : await remote.read(change.path, deadline);
-        if (sha256(source.data) !== change.source_hash) throw new RemoteError('CONFLICT', 'A sync source changed after comparison. Create a fresh plan.');
-        if (plan.direction === 'pull') await plan.context.local.assertWritable(change.path);
-        transfers.push({ path: change.path, data: source.data, expectedRevision: view.remote.files.get(change.path)?.revision ?? null });
-      }
       let completed: string[] = [];
       let revision: string | undefined;
       let saved = false;
+      let prepared = false;
+      const allowed = new Set(plan.changes.map(change => change.path));
+      const pathBudget = Math.max(512, this.config.maxOutputBytes - 2048);
       try {
+        for (const change of plan.changes) {
+          checkCancelled(deadline);
+          const source = plan.direction === 'push'
+            ? await plan.context.local.read(change.path, deadline)
+            : await remote.read(change.path, deadline);
+          transfers.push({ path: change.path, data: source.data, expectedRevision: view.remote.files.get(change.path)?.revision ?? null });
+          if (sha256(source.data) !== change.source_hash) throw new RemoteError('CONFLICT', 'A sync source changed after comparison. Create a fresh plan.');
+          if (plan.direction === 'pull') await plan.context.local.assertWritable(change.path);
+        }
+        checkCancelled(deadline);
+        prepared = true;
         if (plan.direction === 'push' && transfers.length > 0) {
           const result = await remote.commit(transfers, { message: plan.message, signal: deadline,
             ...(view.remote.revision !== undefined ? { expectedRevision: view.remote.revision } : {}) });
-          completed = result.writtenPaths;
+          completed = [...new Set(result.writtenPaths.filter(name => allowed.has(name)))];
           revision = result.revision;
-          if (completed.length !== transfers.length || new Set(completed).size !== transfers.length || completed.some(name => !transfers.some(file => file.path === name))) throw new RemoteError('IO_ERROR', 'The remote did not confirm the complete sync batch. Recheck status before retrying.');
+          if (completed.length !== transfers.length || result.writtenPaths.length !== transfers.length) throw new RemoteError('IO_ERROR', 'The remote did not confirm the complete sync batch.');
         } else if (plan.direction === 'pull') {
           for (const [index, transfer] of transfers.entries()) {
             await plan.context.local.write(transfer.path, transfer.data, plan.changes[index]!.target_hash, deadline);
@@ -440,22 +455,24 @@ export class SyncService {
         }
         await writePrivateJson(path.join(plan.context.stateDirectory, 'baseline.json'), nextState, STATE_MAX_BYTES);
         saved = true;
-        const listed = boundedPaths(completed, Math.max(512, this.config.maxOutputBytes - 2048));
+        const listed = boundedPaths(completed, pathBudget);
         return { project: plan.context.name, direction: plan.direction, completed_paths: listed.paths,
           ...(listed.truncated ? { completed_paths_truncated: true } : {}),
           files_changed: completed.length, baseline_saved: true, baseline_reset: plan.baselineReset, revision: revision ?? null,
           skipped_count: plan.skipped.length, deletions_propagated: false,
           atomic_batch: plan.direction === 'push' && plan.capabilities.atomicBatch };
       } catch (error) {
+        if (!prepared) throw error;
         const safe = publicError(error);
         const progress = error as { writtenPaths?: unknown; uncertainPath?: unknown } | null;
-        const allowed = new Set(plan.changes.map(change => change.path));
         if (progress && Array.isArray(progress.writtenPaths)) completed = [...new Set([...completed, ...progress.writtenPaths.filter((item): item is string => typeof item === 'string' && allowed.has(item))])];
         const uncertain = progress && typeof progress.uncertainPath === 'string' && allowed.has(progress.uncertainPath) ? progress.uncertainPath : undefined;
+        const listed = boundedPaths(completed, pathBudget);
         throw new SyncError(safe.code, `${safe.message} Recheck project status before retrying; completed transfers are not rolled back.`, {
-          completed_paths: completed, ...(uncertain ? { uncertain_path: uncertain } : {}), baseline_saved: saved,
+          completed_paths: listed.paths, ...(listed.truncated ? { completed_paths_truncated: true, files_changed: completed.length } : {}),
+          ...(uncertain ? { uncertain_path: uncertain } : {}), baseline_saved: saved,
         });
       } finally { for (const transfer of transfers) transfer.data.fill(0); }
-    })), this.config.remoteTimeoutMs + 5_000);
+    })), this.config.remoteTimeoutMs + 5_000, cancellation);
   }
 }

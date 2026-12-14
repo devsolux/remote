@@ -119,22 +119,25 @@ execution runs with OS-user authority and is not sandboxed by file-tool roots.
 
 ## Distribution
 
-Both marketplace catalogs use the repository root. Claude loads
+Both marketplace catalogs use the repository root. Claude Code loads
 `.claude-plugin/plugin.json` and `.mcp.json`; Codex uses portable `plugin.json`
 and `mcp.json`. Each host expands its plugin-root variable and starts the same
 `dist/remote.mjs`. Windows private storage also requires built-in Windows PowerShell.
 
-`package.json` is the version authority. The build embeds that version and validates
-manifest parity. esbuild bundles the official MCP SDK, provider libraries, and
+`package.json` is the version authority. The generator derives the six host
+metadata files from it and shares launch metadata for the one server. Offline
+validation checks the official portable schemas and the two catalogs' effective
+routes. The package has no authored skills, hooks, or agents. The build embeds
+the version. esbuild bundles the official MCP SDK, provider libraries, and
 supporting packages. SSH optional native accelerators are intentionally omitted;
 upstream JavaScript fallback code and embedded WASM remain in the single artifact.
 No npm installation, external SSH binary, native compiler, runtime sidecar, or
 first-call download is required by the release bundle.
 
-Track the runtime and generated license inventory. Installers do not run lifecycle
-build scripts. The release packer uses an allowlist and excludes private profiles,
-state, dependencies, and temporary artifacts. CI declares Linux/macOS/Windows jobs;
-[verification](verification.md) distinguishes configuration from executed evidence.
+The runtime and license inventory are generated in the ignored `dist/` directory.
+The release packer includes both in the archives and excludes private profiles,
+state, dependencies, and temporary artifacts. [Verification](verification.md)
+records the platforms and routes exercised by the local checks.
 
 ## Official references
 

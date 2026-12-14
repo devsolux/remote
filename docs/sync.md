@@ -199,11 +199,15 @@ into stronger server-side permissions than the account actually has.
 Before writing, apply compares the complete local/remote snapshots, ignore-rule
 fingerprint, and baseline to the preview. Each transfer also verifies the source
 hash. Provider preconditions or target hash checks add another guard at commit.
+FTP, SFTP, and GitHub include directory paths, even when empty, in these checks
+so a proposed file cannot replace an existing directory.
 These checks do not create a distributed transaction across files or providers.
 
 If a batch fails, completed transfers are not rolled back. Error progress can
-include `completed_paths`, `uncertain_path`, and `baseline_saved`. A successfully
-written file followed by a failed baseline save is still a changed file. Re-run
+include `completed_paths`, `uncertain_path`, and `baseline_saved`. If the path
+list exceeds the output budget, `completed_paths_truncated` is true and
+`files_changed` gives the full confirmed count. A successfully written file
+followed by a failed baseline save is still a changed file. Re-run
 status and make a new plan rather than replaying the old ID or assuming nothing
 happened. Cancelled/network-interrupted FTP/SFTP operations can leave temporary
 files; mandatory exclusions keep their names out of later synchronization.

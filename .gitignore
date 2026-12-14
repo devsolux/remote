@@ -1,8 +1,13 @@
 node_modules/
 .test-build/
 coverage/
+/build/
+/dist/
 artifacts/
 .build/
+/.cache/
+/.npm/
+/.npm-cache/
 *.tgz
 *.log
 .env
@@ -10,4 +15,3 @@ artifacts/
 !.env.example
 .DS_Store
 Thumbs.db
-# dist is intentionally tracked: marketplace installations must run offline.

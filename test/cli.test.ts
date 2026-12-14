@@ -164,4 +164,9 @@ test('bundled CLI errors reject invalid secrets and unknown commands without MCP
     assert.equal(invalid.stdout, '');
     assert.match(invalid.stderr, /INVALID_ARGUMENT: .*Run remote-mcp --help for usage\./, args.join(' '));
   }
+  for (const offset of ['', '0x10', '1e2']) {
+    const invalid = await context.run(['status', 'project', `--offset=${offset}`]);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /INVALID_ARGUMENT: Status offset and limit must be decimal integers/);
+  }
 });

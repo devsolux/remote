@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, type RuntimeConfig } from '../src/config.js';
 import { RemoteError, SyncError } from '../src/errors.js';
 import { PathPolicy } from '../src/path-policy.js';
+import { withPrivateLock } from '../src/profile-store.js';
 import { SyncService } from '../src/sync.js';
 import type { RemoteFileSystem, RemoteWrite } from '../src/remote/types.js';
 
@@ -14,6 +15,7 @@ interface Stored { data: Buffer; revision: string }
 
 class MemoryRemote {
   readonly files = new Map<string, Stored>();
+  readonly directories: string[] = [];
   commits = 0;
   connections = 0;
   closes = 0;
@@ -29,7 +31,7 @@ class MemoryRemote {
     this.connections++;
     return {
       kind: 's3', capabilities: { conditionalWrites: true, atomicBatch: false },
-      list: async () => ({ files: this.listingOverride ?? [...this.files].map(([name, file]) => ({ path: name, size: file.data.length, revision: file.revision })) }),
+      list: async () => ({ files: this.listingOverride ?? [...this.files].map(([name, file]) => ({ path: name, size: file.data.length, revision: file.revision })), directories: this.directories }),
       read: async (name) => {
         const file = this.files.get(name);
         if (!file) throw new RemoteError('NOT_FOUND', 'The remote file is missing.');
@@ -305,6 +307,55 @@ test('destination capacity is checked while planning and cancellation prevents c
   const abort = new AbortController(); abort.abort();
   await assert.rejects(f.sync.status({ project: 'app' }, abort.signal), /cancelled/);
   assert.equal(f.remote.connections, before);
+});
+
+test('invalid pagination is rejected before connecting to the provider', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.sync.status({ project: 'app', offset: Number.NaN }), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(f.sync.listRemote({ project: 'app', limit: 0 }), { code: 'INVALID_ARGUMENT' });
+  assert.equal(f.remote.connections, 0);
+});
+
+test('push preview and apply reject a file that would replace an empty remote directory', async t => {
+  const f = await fixture(t);
+  await f.put('target', 'data');
+  const plan = await f.sync.plan({ project: 'app', direction: 'push' });
+  f.remote.directories.push('target');
+  const conflict = { code: 'CONFLICT', message: /also a directory/ };
+  await assert.rejects(f.sync.apply({ plan_id: planId(plan) }), conflict);
+  await assert.rejects(f.sync.plan({ project: 'app', direction: 'push' }), conflict);
+  assert.equal(f.remote.commits, 0);
+});
+
+test('an apply cancelled while waiting for the project lock exits without connecting', async t => {
+  const f = await fixture(t);
+  await f.put('file.txt', 'data');
+  const plan = await f.sync.plan({ project: 'app', direction: 'push' });
+  const before = f.remote.connections;
+  const controller = new AbortController();
+  await withPrivateLock(path.join(f.privateHome, 'state', 'app'), async () => {
+    const pending = f.sync.apply({ plan_id: planId(plan) }, controller.signal);
+    const timer = setTimeout(() => controller.abort(), 50);
+    try { await assert.rejects(pending, { code: 'CANCELLED' }); }
+    finally { clearTimeout(timer); }
+  });
+  assert.equal(f.remote.connections, before);
+  assert.equal(f.remote.commits, 0);
+});
+
+test('failed batches bound their reported paths and preserve the confirmed transfer count', async t => {
+  const f = await fixture(t, { maxOutputBytes: 4096 });
+  for (let index = 0; index < 21; index++) await f.put(`${String(index).padStart(2, '0')}-${'a'.repeat(160)}.txt`, 'data');
+  f.remote.failAfter = 20;
+  await assert.rejects(apply(f.sync, 'push'), (error: unknown) => {
+    assert(error instanceof SyncError);
+    assert.equal(error.progress.completed_paths_truncated, true);
+    assert.equal(error.progress.files_changed, 20);
+    assert(error.progress.completed_paths.length < 20);
+    assert(error.progress.completed_paths.every(name => f.remote.files.has(name)));
+    return true;
+  });
+  assert.equal(f.remote.files.size, 20);
 });
 
 test('permission and credential changes keep the baseline; plans report resets', async t => {

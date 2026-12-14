@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import metadata from '../../package.json' with { type: 'json' };
 import { abortError, checkCancelled, RemoteError } from '../errors.js';
 import { joinRemotePrefix, normalizeRemotePrefix, validateRemotePath } from './paths.js';
 import type { GithubCredential, GithubDefinition, RemoteFileSystem, RemoteLimits, RemoteWrite } from './types.js';
@@ -118,7 +119,7 @@ class GithubFileSystem implements RemoteFileSystem {
         Accept: options.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
         Authorization: `Bearer ${this.credential.token}`,
         'X-GitHub-Api-Version': API_VERSION,
-        'User-Agent': 'Remote-MCP/1.0.0',
+        'User-Agent': `Remote-MCP/${metadata.version}`,
         ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -204,7 +205,11 @@ class GithubFileSystem implements RemoteFileSystem {
     return this.run(external, async signal => {
       const snapshot = await this.takeSnapshot(signal);
       this.snapshot = snapshot;
-      return { files: [...snapshot.files.values()].map(({ path, size, revision }) => ({ path, size, revision })).sort((a, b) => a.path.localeCompare(b.path, 'en')), revision: snapshot.head };
+      return {
+        files: [...snapshot.files.values()].map(({ path, size, revision }) => ({ path, size, revision })).sort((a, b) => a.path.localeCompare(b.path, 'en')),
+        directories: [...snapshot.directories].sort(),
+        revision: snapshot.head,
+      };
     });
   }
 

@@ -1,11 +1,89 @@
 # Verification record — 1.0.0
 
+## Release checks (2026-12-14)
+
+Both npm lockfiles were refreshed against the public registry. `npm ci` installed
+their pinned dependency trees with lifecycle scripts disabled. `npm audit`
+reported zero known vulnerabilities for each lockfile on this date. The Node 24
+type declarations are pinned to the latest compatible major for the runtime
+floor. TypeScript 7 and Zod 4 were verified with the existing strict checks and
+the regenerated tool schemas.
+
+| Node on macOS ARM64 | npm | `npm run check` |
+| --- | --- | --- |
+| 24.0.0 | 11.3.0 | 151 passed, 4 skipped, 0 failed |
+| 24.24.0 | 11.21.3 | 151 passed, 4 skipped, 0 failed |
+| 26.15.0 | 11.21.3 | 151 passed, 4 skipped, 0 failed |
+
+The exact minimum Node binary was verified against Node.js's published checksum.
+The four platform skips require Windows ACLs or a case-sensitive filesystem.
+The local suite allowed the loopback fixtures inside a private scratch copy.
+The independent MCP SDK 1.32.2 probe found all 22 tools and verified denied file
+access in an empty profile. These checks cover the distribution over stdio.
+Host installation and loading and live provider accounts remain unverified for
+the refreshed bundle.
+
+## Host contracts (2026-12-14)
+
+The checkout and extracted plugin archive each have one package root. The
+package name `@devsolux/remote`, plugin name `remote`, and catalog name
+`devsolux-remote` retain their existing roles. `scripts/packages.mjs` generates
+both manifests, both catalogs, and both launch configurations from shared
+metadata. The only shipped host component is the `remote` stdio server with 22
+tools. Its private policy still controls file, process, and named-project access.
+
+| Surface and exact evidence | Effective package and install source | Offline checks | Host validation | Install, load, and host behavior |
+| --- | --- | --- | --- | --- |
+| Claude Code 2.1.282 on macOS ARM64, installed release. Official docs also reviewed with 2.1.346 current. | `.claude-plugin/marketplace.json` uses `./` relative to the marketplace root. `.claude-plugin/plugin.json` and default `.mcp.json` supply one stdio server. The entry supplies no extra components. The loader expands `CLAUDE_PLUGIN_ROOT` against its effective plugin root. Local marketplace registration targets the built checkout or extracted ZIP. | Pass | `claude plugin validate --strict` passed on both manifests. | Each not run |
+| Codex CLI 0.177.4 on macOS ARM64, installed release, commit `50c90d2e9294930c2a5ee77eb106498f1e2a096e` (2026-12-12). | `.agents/plugins/marketplace.json` uses `source: local` with `./` relative to the marketplace root. The entry has `AVAILABLE` and `ON_INSTALL` policies. Agent Plugins 1.0.0 root `plugin.json` and `mcp.json` supply one stdio server. `PLUGIN_ROOT` expands in stdio arguments. The inline OpenAI extension supplies presentation and takes precedence over compatibility metadata. Use the built checkout or extracted ZIP. | Pass | Release loader and tests inspected. Local CLI help confirmed the command forms. No native validator invoked. | Each not run |
+| Antigravity CLI 1.5.9, released 2026-11-14. No local `agy` binary. | The documented local-directory route uses the extracted `plugin.json` and portable `mcp.json` to configure the `remote` stdio server. Antigravity ignores `.mcp.json`, which the ZIP includes for Claude Code. | Portable schema pass | Not run | Each not run |
+| DeepSeek Harness Desktop `dsh-v0.3.0-rc.2`, prerelease, commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee` (2026-12-14). Local macOS app metadata reports `0.3.0-rc.1`. | Settings can point its stdio MCP manager at the extracted bundle. A native package would require a separately verified Desktop bundle and install source. | Standalone stdio relocation passed | Not run | Each not run |
+| Codex in the ChatGPT desktop app | The ZIP provides `.agents/plugins/marketplace.json`, the portable manifest, and local stdio for the documented desktop marketplace route. | Portable schema and catalog pass | Not run | Each not run |
+
+Reviewed official documents and schemas on **2026-12-14**. Claude's current
+manifest and install references describe default MCP discovery and separate
+marketplace registration, install, update, and removal. Exact syntax for the
+installed CLI was checked from its help. [Claude Code 2.1.282 release](https://github.com/anthropics/claude-code/releases/tag/v2.1.282) · [Manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference) · [Marketplace creation](https://code.claude.com/docs/en/plugins/create-marketplace) · [Installation](https://code.claude.com/docs/en/plugins/install).
+
+Codex's tagged loader fixes the portable MCP path to `mcp.json`. The removed
+`requires_local_executor` key belongs to remote directory release data, and the
+local plugin manifest did not consume it. The bundled server continues to use
+local stdio. The `marketplace upgrade` command and cache refresh behavior are
+confirmed by tagged source and installed help. [OpenAI packaging](https://developers.openai.com/plugins/build/plugins) · [Codex developer commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli) · [Tagged manifest loader](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core-plugins/src/agent_plugin_manifest.rs) · [Tagged MCP config tests](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/codex-mcp/src/plugin_config_tests.rs) · [Tagged marketplace loader](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core-plugins/src/marketplace.rs).
+
+The canonical manifest URL for 1.1.0 returned HTTP 404. Antigravity's 1.1.0
+documentation identifies the App as a supported surface. The two verified
+schemas below use 1.0.0, with internal MCP references and the Draft 2020-12
+metaschema bundled by Ajv. The recurring check loads local schema bytes only.
+[Agent Plugins specification](https://agent-plugins.org/specification) · [Schema index](https://agent-plugins.org/schemas) · [Agent Skills specification](https://agentskills.io/specification) · [Antigravity build docs](https://antigravity.google/docs/build-plugins/) · [Antigravity release notes](https://antigravity.google/docs/changelog/#cli) · [Native schema](https://antigravity.google/schemas/v1/plugin.json).
+
+DeepSeek's tagged Desktop docs identify separate ownership of the Desktop profile
+and normal CLI profiles. The Desktop MCP manager can configure a local process
+through Settings independently of native bundle installation. Its config accepts
+`stdio`, a command, and an argument array. [Desktop release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) · [Desktop profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/apps/desktop/README.md#installation-ownership) · [Tagged MCP manager](https://github.com/deepseek-ai/deepseek-harness/blob/3c8592f5417a5cb74e52832ac656260f3a3b58ee/packages/mcp/mcp-manager/README.md) · [Bundle packaging](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/docs/user/develop/basic/publish.md).
+
+The Elephant-Goldfish Model reference at `0ea9ff6db731676878ede3385cf99a2e4fdf0c16`
+(2026-12-11) packages complete skill/resource trees and has additional adapters
+and native manifests. Its root manifest has no Agent Plugins `$schema`. Remote
+MCP has a different payload and uses the canonical 1.0.0 schema. The reference
+source was read from its pinned archive. [Reference layout and harness routes](https://github.com/google/elephant-goldfish-model/blob/0ea9ff6db731676878ede3385cf99a2e4fdf0c16/docs/harnesses.md).
+
+| Pinned upstream bytes | SHA-256 |
+| --- | --- |
+| [plugin.schema.json](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) | `0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883` |
+| [mcp.schema.json](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json) | `6539175bfcdf43085855183e86da40ea94b166547a72b47ae9a0a390516d3acb` |
+
+See the release checks above for verification of the bundled server. The host
+contracts describe the documented installation routes and their verification limits.
+
+## Historical verification (2026-10-21)
+
 Checked on **2026-10-21**, in Linux using **Node v22.12.0 / npm 10.9.0** and
 **Node v24.19.0 / npm 11.9.0**.
 This record distinguishes executed checks from configured CI and remaining
 target-host checks. The project, package, and plugin version remains **1.0.0**.
 
-## Release gate
+### Release gate
 
 `npm run check` completed successfully on both Node versions after the final
 source change:
@@ -44,7 +122,7 @@ destination cannot make an external request. Workspace, profile, process, CLI,
 and MCP integration checks use real local files and subprocesses. No external
 provider account was contacted by the test suite.
 
-## Continued verification and fixes
+### Continued verification and fixes
 
 - A regression reproduced an S3 authority defect: inherited `AWS_ENDPOINT_URL*`
   or shared-profile endpoint settings could choose HTTP despite the Remote MCP
@@ -68,9 +146,9 @@ provider account was contacted by the test suite.
   preservation, and wrong-pin rejection before authentication or SFTP requests.
   The peer uses the public `ssh2.Server` raw subsystem API and a bounded SFTPv3
   wire implementation backed by real temporary filesystem handles.
-- The exact supported minimum Node **22.12.0** was downloaded from the official
-  Node distribution and checked against its published SHA-256 digest. CI now
-  includes that exact Linux version alongside the existing Node 22/24 OS matrix.
+- The then-minimum Node **22.12.0** was downloaded from the official Node
+  distribution and checked against its published SHA-256 digest. The earlier CI
+  matrix paired that exact Linux version with Node 22 and 24.
 
 The full gate ran from a private temporary copy with the environment's approved
 subprocess execution. The default execution sandbox suppresses some nested Node
@@ -81,7 +159,7 @@ directory preserved those checks. Product permissions and test assertions were
 not weakened. Source, test, build, manifest, and generated runtime files were
 compared with the delivered project after verification.
 
-## Packaging and external validators
+### Packaging and external validators
 
 | Check | Observed result |
 | --- | --- |
@@ -102,18 +180,15 @@ The release packer refuses stale bundles and invalid manifests, writes a standar
 ZIP with deterministic ordering/timestamps, and emits a SHA-256 checksum. The
 final archive is also checked for ZIP integrity and exact source/runtime bytes.
 
-## Remaining target-host verification
+### Remaining target-host verification
 
 - External FTP/FTPS, SFTP, S3-compatible, and GitHub interoperability has not been
   exercised with real accounts. Local protocol peers establish transport coverage;
   they do not represent every server's behavior or implicit FTPS. Use disposable
   deployment endpoints to check TLS, SSH pins/POSIX rename, S3 preconditions,
   GitHub branch protection, and provider permissions.
-- Windows and macOS execution have not been performed in this workspace. CI is
-  configured for Node 22/24 on Linux/macOS/Windows plus Node 22.12.0 on Linux, but
-  configured jobs are not evidence of successful runs. Windows ACL/editor-save
-  behavior, Unicode paths, and process-tree termination require actual Windows
-  execution.
+- The October run was on Linux. Windows ACL/editor-save behavior, Unicode paths,
+  and process-tree termination require actual Windows execution.
 - Installation through the four GitHub marketplace commands has not been run
   against a published copy of this update, and signed-in desktop host behavior
   was not exercised. No host account settings were changed.

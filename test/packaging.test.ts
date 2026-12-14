@@ -112,3 +112,47 @@ test('packaging validation rejects version drift and a missing release bundle', 
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /ENOENT|Build and include dist\/remote\.mjs/);
 });
+
+test('packaging validation rejects ambiguous manifests and changes to host discovery', async (t) => {
+  const destination = await isolatedPackage(t);
+  const mutations = [
+    ['plugin.json', (source: string) => source.replace('{', '{ "na\\u006de": "other",'), /duplicate key "name"/],
+    ['plugin.json', (source: string) => source.replace('"interface": {', '"requires_local_executor": true, "interface": {'), /Unexpected keys in OpenAI extension/],
+    ['.claude-plugin/marketplace.json', (source: string) => source.replace('"category":', '"mcpServers": {}, "category":'), /Unexpected keys in Claude marketplace entry/],
+    ['.agents/plugins/marketplace.json', (source: string) => source.replace('"AVAILABLE"', '"INSTALLED_BY_DEFAULT"'), /INSTALLED_BY_DEFAULT/],
+    ['.agents/plugins/marketplace.json', (source: string) => source.replace('"./"', '"../"'), /complete plugin root/],
+  ] as const;
+  for (const [file, mutate, expected] of mutations) {
+    const target = join(destination, file);
+    const original = await readFile(target, 'utf8');
+    await writeFile(target, mutate(original));
+    const result = execute(destination, ['scripts/validate-packaging.mjs']);
+    assert.notEqual(result.status, 0, file);
+    assert.match(result.stderr, expected);
+    await writeFile(target, original);
+  }
+
+  await mkdir(join(destination, '.antigravity-plugin'));
+  const shadowed = execute(destination, ['scripts/validate-packaging.mjs']);
+  assert.notEqual(shadowed.status, 0);
+  assert.match(shadowed.stderr, /Unexpected plugin component: \.antigravity-plugin/);
+});
+
+test('pinned schemas reject schema removal, native keys and an incompatible MCP schema', async (t) => {
+  const destination = await isolatedPackage(t);
+  const validator = join(root, 'scripts', 'validate-portable.mjs');
+  const mutations = [
+    ['plugin.json', (source: string) => source.replace(/^  "\$schema":.*\n/mu, ''), /required property '\$schema'/],
+    ['plugin.json', (source: string) => source.replace('{', '{ "skills": "./skills",'), /must NOT have additional properties/],
+    ['mcp.json', (source: string) => source.replace('/1.0.0/', '/1.1.0/'), /must be equal to constant/],
+  ] as const;
+  for (const [file, mutate, expected] of mutations) {
+    const target = join(destination, file);
+    const original = await readFile(target, 'utf8');
+    await writeFile(target, mutate(original));
+    const result = execute(destination, [validator, destination]);
+    assert.notEqual(result.status, 0, file);
+    assert.match(result.stderr, expected);
+    await writeFile(target, original);
+  }
+});

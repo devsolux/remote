@@ -1,13 +1,15 @@
 import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadStartupConfig } from './config.js';
-import { publicError } from './errors.js';
+import { diagnostic, publicError, RemoteError } from './errors.js';
 import { createServer, describeConfig, PRODUCT_NAME, VERSION } from './server.js';
 import { runAdminCommand } from './admin-cli.js';
 import { runSyncCommand } from './sync-cli.js';
-import { diagnostic, RemoteError } from './errors.js';
 
 async function main(): Promise<void> {
+  if (Number(process.versions.node.split('.')[0]) < 24) {
+    throw new RemoteError('NOT_SUPPORTED', 'Remote MCP requires Node.js 24 or newer.');
+  }
   // Global options precede the subcommand; its parser owns the remaining arguments.
   const argv = process.argv.slice(2);
   let commandIndex = argv.length;

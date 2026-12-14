@@ -11,15 +11,14 @@ export npm_config_update_notifier := false
 export npm_config_audit := false
 export npm_config_fund := false
 PLUGIN := remote@devsolux-remote
-REPOSITORY := devsolux/remote
 # package.json is the version authority; read lazily with sed so help never starts Node.
 VERSION ?= $(shell sed -n 's/^  "version": "\([^"]*\)",$$/\1/p' package.json)
-# Locally built, reviewed release archive (make package); override with SKILLS_DB=/path/remote-plugin-<version>.zip
+# Locally built, reviewed release archive (make dist); override with SKILLS_DB=/path/remote-plugin-<version>.zip
 SKILLS_DB ?= .build/remote-plugin-$(VERSION).zip
 # Isolated package for the independent official MCP SDK client; never a runtime dependency
 PROBE_DIR := probe
 
-.PHONY: help setup setup-probe lock-probe doctor refresh-releases sign-releases setup-confined check lint test test-sdk run-audit preflight build verify-build publish-check package source release clean host-validate install-claude install-codex install-claude-local install-codex-local \
+.PHONY: help setup setup-probe lock-probe doctor refresh-releases sign-releases setup-confined check lint test test-sdk run-audit preflight build verify-build publish-check dist package source release clean host-validate install-claude install-codex install-claude-local install-codex-local \
 	typecheck build-check validate schemas manifest pack-release check-config version deps-audit ci
 
 help: ## Show maintenance targets; no tools installed or started
@@ -42,7 +41,7 @@ doctor: ## Report installed capabilities without starting hosts or the service
 	./remote.sh doctor
 
 refresh-releases: ## Offline maintainer step: inspect the release archive (SKILLS_DB) and print its candidate pin; nothing is rewritten
-	@[ -f "$(SKILLS_DB)" ] || { echo "No release archive at $(SKILLS_DB); run make package (or make release) or pass SKILLS_DB=/path/remote-plugin-<version>.zip" >&2; exit 1; }
+	@[ -f "$(SKILLS_DB)" ] || { echo "No release archive at $(SKILLS_DB); run make dist or pass SKILLS_DB=/path/remote-plugin-<version>.zip" >&2; exit 1; }
 	$(NPM) run source:inspect -- --db "$(SKILLS_DB)"
 
 sign-releases: ## Release step (owner approval): sign the .build/ packages keyless with cosign into .build/signatures.json
@@ -52,7 +51,7 @@ sign-releases: ## Release step (owner approval): sign the .build/ packages keyle
 setup-confined: build ## Explicit host-state change: install the pinned, reviewed SKILLS_DB archive into a confined REMOTE_DB_DIR and probe it
 	$(NODE) scripts/install-db.mjs --db "$(SKILLS_DB)"
 
-check: ## Validate types, bundle drift, tests, plugin structure, generated packages and tool schemas (rewrites only identical dist/)
+check: ## Build the runtime and check types, tests, reproducibility, plugin metadata and schemas
 	$(NPM) run check
 
 lint: check ## Alias for the offline source checks
@@ -82,42 +81,36 @@ verify-build: ## Read-only drift check of generated host manifests, JSON schemas
 	$(NODE) scripts/schemas.mjs --check
 	$(NPM) run manifest:check
 
-publish-check: ## Offline gate before any push: source checks, committed-plugin drift and a current SOURCE-MANIFEST.json
+publish-check: ## Offline gate before any push: source checks, generated files and a current SOURCE-MANIFEST.json
 	$(NPM) run check >/dev/null
 	$(NPM) run packages:check >/dev/null
 	$(NPM) run manifest:check >/dev/null
 
-package: check build ## Create deterministic plugin ZIP and checksum in .build/
+dist: build ## Build and validate the client plugin ZIP and SHA-256 checksum in .build/
 	$(NODE) scripts/archive.mjs plugin
+
+package: check dist ## Run the full checks, then build the client plugin ZIP
 
 source: check build ## Create complete source ZIP with generated plugin and checksum in .build/
 	$(NODE) scripts/archive.mjs source
 
-release: ## Ordered core verification and packages; no publish/native acceptance claim
+release: ## Run the full checks and build both the client plugin and source ZIPs
 	$(MAKE) check
-	$(MAKE) test
-	$(MAKE) build
+	$(MAKE) dist
 	$(MAKE) verify-build
-	$(NODE) scripts/archive.mjs plugin
 	$(NODE) scripts/archive.mjs source
 
-clean: ## Remove only marked .build/ and compiler-only .test-build/ (dist/ is the tracked runtime); preserve node_modules, probe/ and REMOTE_DB_DIR
+clean: ## Clear repository-local build output, release archives, coverage and caches
 	$(NODE) scripts/archive.mjs clean
 
-host-validate: build ## Explicit installed-Claude marketplace and plugin manifest validation (no app binaries)
+host-validate: build ## Run the installed Claude CLI's static marketplace and plugin manifest checks
 	@command -v claude >/dev/null || { echo "Claude CLI is required" >&2; exit 1; }
-	claude plugin validate --strict .
+	claude plugin validate --strict .claude-plugin/marketplace.json
 	claude plugin validate --strict .claude-plugin/plugin.json
 
-install-claude: ## Explicit host-state change: install the published Git marketplace
-	@command -v claude >/dev/null || { echo "Claude CLI is required" >&2; exit 1; }
-	claude plugin marketplace add https://github.com/$(REPOSITORY)
-	claude plugin install $(PLUGIN)
+install-claude: install-claude-local ## Build and install the local Claude marketplace plugin
 
-install-codex: ## Explicit host-state change: install the published Git marketplace
-	@command -v codex >/dev/null || { echo "Codex CLI is required" >&2; exit 1; }
-	codex plugin marketplace add $(REPOSITORY)
-	codex plugin add $(PLUGIN)
+install-codex: install-codex-local ## Build and install the local Codex marketplace plugin
 
 install-claude-local: build ## Explicit host-state change: install the local marketplace
 	@command -v claude >/dev/null || { echo "Claude CLI is required" >&2; exit 1; }
@@ -136,7 +129,7 @@ install-codex-local: build ## Explicit host-state change: install the local mark
 typecheck: ## Strict TypeScript for source and tests (no emit)
 	$(NPM) run typecheck
 
-build-check: ## Read-only: the tracked dist/ bundle and licenses match a fresh in-memory build
+build-check: ## Read-only: compare the generated bundle and licenses with a fresh in-memory build
 	$(NPM) run build:check
 
 validate: ## Read-only: marketplace entries, plugin identities and host launch configurations agree
@@ -149,7 +142,7 @@ schemas: ## Regenerate schemas/tools.json from the bundled server after reviewin
 manifest: ## Re-record SOURCE-MANIFEST.json after reviewing the source tree
 	$(NPM) run manifest:write
 
-pack-release: ## The CI release archive: artifacts/remote-mcp-<version>.zip and its checksum (refuses stale inputs)
+pack-release: ## Pack the complete source ZIP and checksum in artifacts/ (refuses stale inputs)
 	$(NPM) run pack:release
 
 check-config: ## Print the effective operator configuration without starting MCP (reads the private profile, never secrets)
@@ -163,7 +156,7 @@ version: ## Print the package version and the bundled runtime version
 deps-audit: ## Explicit network step: npm audit of the locked dependency tree (the bundle ships every runtime dependency)
 	$(NPM) audit --audit-level=moderate
 
-ci: ## Local equivalent of the CI job: full check, then the release archive
+ci: ## Run the full local checks, then pack the source archive
 	$(MAKE) check
 	$(MAKE) pack-release
 
@@ -178,8 +171,7 @@ GITHUB_FULL ?= $(GITHUB_ORG)/$(GITHUB_REPO)
 GIT_REMOTE_SSH ?= git@github.com:$(GITHUB_FULL).git
 
 .PHONY: git-check github-check github-auth git-init git-main github-initial-commit \
-	github-repo-create github-remote-ssh github-verify github-pull github-push github-bootstrap \
-	github-allow-action github-run-workflow
+	github-repo-create github-remote-ssh github-verify github-pull github-push github-bootstrap
 
 git-check: ## Require git
 	@command -v git >/dev/null 2>&1 || { echo "error: git is required"; exit 1; }
@@ -330,9 +322,3 @@ github-bootstrap: ## Full flow: init, main, first commit, private repo, verify
 	@$(MAKE) github-initial-commit
 	@$(MAKE) github-repo-create
 	@$(MAKE) github-verify
-
-github-allow-action: github-check ## Repo setting: read-only github.token that may open and approve pull requests (ci.yml itself needs neither)
-	gh api -X PUT repos/$(GITHUB_FULL)/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
-
-github-run-workflow: github-check ## Trigger the remote checks workflow (ci.yml: Ubuntu, macOS and Windows; Node 22, 24 and 22.12.0) now
-	gh workflow run ci.yml --repo $(GITHUB_FULL)

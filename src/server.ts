@@ -57,14 +57,14 @@ export function createServer(config: RuntimeConfig) {
   const projectSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).describe('An explicit project name returned by project_list.');
   const planSchema = z.string().uuid().describe('A fresh plan_id created by this server session; single use and expires after ten minutes.');
   const paging = { offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(1000).default(200) };
-  const outputSchema = z.object({ ok: z.literal(true), data: z.record(z.unknown()) });
+  const outputSchema = z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()) });
 
   function tool<S extends z.ZodRawShape>(
     name: string, description: string, shape: S, annotations: ToolAnnotations,
     handler: (args: z.output<z.ZodObject<S>>, signal: AbortSignal) => unknown | Promise<unknown>,
   ): void {
-    const schema = z.object(shape).strict();
-    server.registerTool(name, { description, inputSchema: schema, outputSchema, annotations }, async (args, extra): Promise<CallToolResult> => {
+    const schema = z.strictObject(shape);
+    server.registerTool<typeof outputSchema, typeof schema>(name, { description, inputSchema: schema, outputSchema, annotations }, async (args, extra): Promise<CallToolResult> => {
       try {
         checkCancelled(extra.signal);
         const data = await handler(args as z.output<z.ZodObject<S>>, extra.signal);

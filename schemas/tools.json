@@ -19,8 +19,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -31,6 +31,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -38,8 +41,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -54,8 +57,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -66,6 +69,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -73,8 +79,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -95,22 +101,23 @@
             "description": "An explicit project name returned by project_list."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "limit": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 1000
           }
         },
         "required": [
           "project"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -121,6 +128,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -128,8 +138,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -150,22 +160,23 @@
             "description": "An explicit project name returned by project_list."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "limit": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 1000
           }
         },
         "required": [
           "project"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -176,6 +187,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -183,8 +197,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -211,23 +225,24 @@
             "description": "Portable POSIX path relative to the selected remote root."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "length": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 2000,
-            "default": 200
+            "maximum": 2000
           }
         },
         "required": [
           "project",
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -238,6 +253,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -245,8 +263,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -274,22 +292,22 @@
             ]
           },
           "overwrite_conflicts": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           },
           "message": {
+            "description": "GitHub commit message for this push; other providers do not create Git commits.",
             "type": "string",
             "minLength": 1,
-            "maxLength": 4096,
-            "description": "GitHub commit message for this push; other providers do not create Git commits."
+            "maxLength": 4096
           }
         },
         "required": [
           "project",
           "direction"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -300,6 +318,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -307,8 +328,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -326,25 +347,27 @@
           "plan_id": {
             "type": "string",
             "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "A fresh plan_id created by this server session; single use and expires after ten minutes."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "limit": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 1000
           }
         },
         "required": [
           "plan_id"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -355,6 +378,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -362,8 +388,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -381,14 +407,15 @@
           "plan_id": {
             "type": "string",
             "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "A fresh plan_id created by this server session; single use and expires after ten minutes."
           }
         },
         "required": [
           "plan_id"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -399,6 +426,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -406,8 +436,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -429,22 +459,23 @@
             "description": "Absolute path, or path relative to the first approved root."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "length": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 2000,
-            "default": 200
+            "maximum": 2000
           }
         },
         "required": [
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -455,6 +486,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -462,8 +496,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -479,22 +513,22 @@
         "type": "object",
         "properties": {
           "paths": {
+            "minItems": 1,
+            "maxItems": 10,
             "type": "array",
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
               "description": "Absolute path, or path relative to the first approved root."
-            },
-            "minItems": 1,
-            "maxItems": 10
+            }
           }
         },
         "required": [
           "paths"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -505,6 +539,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -512,8 +549,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -538,8 +575,8 @@
         "required": [
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -550,6 +587,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -557,8 +597,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -580,23 +620,23 @@
             "description": "Absolute path, or path relative to the first approved root."
           },
           "depth": {
+            "default": 1,
             "type": "integer",
             "minimum": 1,
-            "maximum": 10,
-            "default": 1
+            "maximum": 10
           },
           "limit": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 1000
           }
         },
         "required": [
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -607,6 +647,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -614,8 +657,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -642,30 +685,30 @@
             "maxLength": 1000
           },
           "search_type": {
+            "default": "content",
             "type": "string",
             "enum": [
               "files",
               "content"
-            ],
-            "default": "content"
+            ]
           },
           "ignore_case": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           },
           "max_results": {
+            "default": 100,
             "type": "integer",
             "minimum": 1,
-            "maximum": 200,
-            "default": 100
+            "maximum": 200
           }
         },
         "required": [
           "path",
           "pattern"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -676,6 +719,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -683,8 +729,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -719,8 +765,8 @@
           "path",
           "content"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -731,6 +777,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -738,8 +787,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -775,10 +824,10 @@
             "description": "SHA-256 returned by read_file; required to replace existing content."
           },
           "expected_replacements": {
+            "default": 1,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 1
+            "maximum": 1000
           }
         },
         "required": [
@@ -787,8 +836,8 @@
           "new_text",
           "expected_hash"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -799,6 +848,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -806,8 +858,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -832,8 +884,8 @@
         "required": [
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -844,6 +896,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -851,8 +906,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -874,15 +929,18 @@
             "description": "Absolute path, or path relative to the first approved root."
           },
           "destination": {
-            "$ref": "#/properties/source"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Absolute path, or path relative to the first approved root."
           }
         },
         "required": [
           "source",
           "destination"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -893,6 +951,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -900,8 +961,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -922,13 +983,13 @@
             "maxLength": 4096
           },
           "args": {
+            "default": [],
+            "maxItems": 128,
             "type": "array",
             "items": {
               "type": "string",
               "maxLength": 8192
-            },
-            "maxItems": 128,
-            "default": []
+            }
           },
           "cwd": {
             "type": "string",
@@ -945,8 +1006,8 @@
         "required": [
           "command"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -957,6 +1018,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -964,8 +1028,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -983,25 +1047,27 @@
           "session_id": {
             "type": "string",
             "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "Opaque session_id returned by start_process, never an operating-system PID."
           },
           "offset": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "default": 0
+            "maximum": 9007199254740991
           },
           "wait_ms": {
+            "default": 0,
             "type": "integer",
             "minimum": 0,
-            "maximum": 1000,
-            "default": 0
+            "maximum": 1000
           }
         },
         "required": [
           "session_id"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -1012,6 +1078,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -1019,8 +1088,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -1038,6 +1107,7 @@
           "session_id": {
             "type": "string",
             "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "Opaque session_id returned by start_process, never an operating-system PID."
           },
           "input": {
@@ -1045,16 +1115,16 @@
             "maxLength": 65536
           },
           "close_stdin": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
           "session_id",
           "input"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -1065,6 +1135,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -1072,8 +1145,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -1091,14 +1164,15 @@
           "session_id": {
             "type": "string",
             "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "Opaque session_id returned by start_process, never an operating-system PID."
           }
         },
         "required": [
           "session_id"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -1109,6 +1183,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -1116,8 +1193,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     },
     {
@@ -1132,8 +1209,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
@@ -1144,6 +1221,9 @@
           },
           "data": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {}
           }
         },
@@ -1151,8 +1231,8 @@
           "ok",
           "data"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
       }
     }
   ]

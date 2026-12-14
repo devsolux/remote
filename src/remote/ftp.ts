@@ -210,11 +210,13 @@ class FtpRemote implements RemoteFileSystem {
   list(signal?: AbortSignal): Promise<RemoteListing> {
     return this.run(async () => {
       const files: RemoteEntry[] = [];
-      const directories = [''];
+      const directories: string[] = [];
+      const pending = [''];
       let total = 0;
       let visited = 0;
-      while (directories.length) {
-        const relative = directories.pop()!;
+      while (pending.length) {
+        const relative = pending.pop()!;
+        if (relative) directories.push(relative);
         const absolute = relative ? this.absolute(relative) : this.root;
         await this.directory(absolute, false);
         const entries = await this.entries(absolute);
@@ -231,10 +233,10 @@ class FtpRemote implements RemoteFileSystem {
             files.push({ path: item, size: entry.size });
           } else throw new RemoteError('NOT_SUPPORTED', 'The FTP tree contains an unsupported file type.');
         }
-        directories.push(...children.reverse());
+        pending.push(...children.reverse());
       }
       files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-      return { files };
+      return { files, directories: directories.sort() };
     }, signal);
   }
 

@@ -1,43 +1,104 @@
 # Remote MCP
 
-**Version 1.0.0 · Plugin `remote` · Marketplace `devsolux-remote`**
+**Plugin `remote` · Marketplace `devsolux-remote`**
 
-Remote MCP gives Claude and Codex controlled local file and process tools, plus
+Remote MCP gives local MCP clients controlled file and process tools, plus
 named projects that synchronize with **FTP/FTPS, SFTP, S3-compatible storage, and
-GitHub**. One bundled TypeScript runtime serves both hosts over MCP stdio. You can
+GitHub**. One bundled TypeScript runtime serves clients over MCP stdio. You can
 also inspect, preview, and apply synchronization from the command line.
 
 Connections, project definitions, credentials, and sync state belong to the OS
 user under **`~/.devsolux/remote`**. Every remote operation names a project;
 there is no shared “active project” to switch accidentally.
 
-## Install
+## Installation
 
-Prerequisites: **Node.js 22.12.0 or newer on PATH**, Git for the Git marketplace,
-and a host with plugin marketplace support. The repository includes
-`dist/remote.mjs`; end users do not run npm install or compile TypeScript.
+Build the distributable from a source checkout with `make setup` once and
+`make dist`. The target writes the plugin ZIP and SHA-256 checksum in `.build/`.
+If you already have the ZIP, extract it and open its top-level package directory.
+That directory contains the marketplace files and the bundled `dist/remote.mjs`.
+The clients below need **Node.js 24 or newer** on the machine that runs the server.
+See the [host contract record](docs/verification.md#host-contracts-2026-12-14) for
+the checks performed on each route.
 
 ### Claude Code
 
+The host contract was checked on Claude Code **2.1.282** on macOS ARM64. The
+native manifest and `.mcp.json` expose one local stdio server at user scope.
+
 ```bash
-claude plugin marketplace add https://github.com/devsolux/remote
+claude plugin marketplace add "$PWD"
 claude plugin install remote@devsolux-remote
+claude plugin list
 ```
 
-### Codex
+Start a new session or run `/reload-plugins`. In `/mcp`, look for the plugin's
+`remote` server. To update, replace the extracted package or rebuild the
+checkout at the registered path, then reload. Remove the plugin with
+`claude plugin uninstall remote@devsolux-remote`.
+
+### Codex CLI
+
+The host contract was checked on Codex CLI **0.177.4** on macOS ARM64. The
+marketplace entry is manually installed and resolves to the portable Agent
+Plugins 1.0.0 manifest and its bundled local stdio server.
 
 ```bash
-codex plugin marketplace add devsolux/remote
+codex plugin marketplace add "$PWD"
 codex plugin add remote@devsolux-remote
+codex plugin list
 ```
 
-These commands resolve the prepared manifests when this project's contents are
-published at **https://github.com/devsolux/remote**. This release preparation does
-not itself publish GitHub or npm content or install anything into a host account.
+Start a new CLI session and check `/mcp` for the plugin's `remote` server. To
+update, replace the extracted package or rebuild the checkout at the registered
+path and rerun `codex plugin add remote@devsolux-remote`. Remove the plugin with
+`codex plugin remove remote@devsolux-remote`.
+
+### Antigravity CLI
+
+Antigravity CLI **1.5.9 or newer** documents local installation of Agent Plugins
+1.0.0 and discovers the bundled stdio server from `mcp.json`. Run these commands
+from the extracted package directory.
+
+```bash
+agy plugin validate "$PWD"
+agy plugin install "$PWD"
+agy plugin list --json
+```
+
+Check the `remote` plugin entry for its MCP server. The validator can warn about
+the Claude-specific `.mcp.json`, which Antigravity ignores. Remove the plugin
+with `agy plugin uninstall remote`. The route was checked against the published
+contract. [Build plugins](https://antigravity.google/docs/build-plugins/#warnings-in-multi-tool-repositories) ·
+[CLI plugin commands](https://antigravity.google/docs/plugins/?tab=cli).
+
+### DeepSeek Harness Desktop
+
+The **0.3.0-rc.2 prerelease** documents a Settings-managed stdio route. In
+Desktop's MCP settings, add a server named `remote` with transport `stdio`, the
+absolute path to your Node.js executable as the command, and one argument
+containing the absolute path to the extracted `dist/remote.mjs`. Keep the
+extracted folder at that path. Use the same settings to check the connection,
+change the path for an update, or remove the server. This route uses a manually
+configured MCP connection. Native Desktop bundle installation remains unverified.
+[Desktop release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) ·
+[MCP manager](https://github.com/deepseek-ai/deepseek-harness/blob/3c8592f5417a5cb74e52832ac656260f3a3b58ee/packages/mcp/mcp-manager/README.md).
+
+### Other hosts
+
+For **Codex in the ChatGPT desktop app**, register the extracted directory with
+`codex plugin marketplace add "$PWD"` and restart the app. In the Plugins
+Directory, select **Remote MCP by Devsolux** and install `remote`. Use a local
+Codex session for the stdio server. The desktop route was checked against the
+published contract. [OpenAI local marketplace setup](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list) ·
+[OpenAI local stdio packaging](https://developers.openai.com/plugins/deploy/desktop-only).
+
+Other local stdio MCP clients can start the same bundle with Node.js. The
+standalone CLI is also available from the extracted package.
 
 ## Set up a project
 
-Run the following from an extracted release or source checkout. The examples use
+Run the following from an extracted release or a built source checkout. The examples use
 `node dist/remote.mjs`, so they do not depend on a published npm package or a
 particular host's plugin-cache location. Setup and host runtime must use the same
 OS account and Remote MCP home.
@@ -222,9 +283,9 @@ downloads, and unrelated skills were removed; see
 ## Develop and verify
 
 ```bash
-npm ci --ignore-scripts
-npm run check
-npm run pack:release
+make setup
+make dist
+make check
 ```
 
 `make help` lists the same steps as Makefile targets (`make setup`, `make check`,
@@ -232,22 +293,19 @@ npm run pack:release
 
 The check runs strict TypeScript, file/process/MCP and sync tests, deterministic
 provider tests, real loopback FTP/FTPS and SFTP transfers, S3 SDK endpoint isolation,
-standalone bundle relocation, manifest checks, and reproducible bundle comparison.
+standalone bundle relocation, offline validation against the pinned Agent Plugins
+schemas, and reproducible bundle comparison.
 The release uses one bundled JavaScript artifact with pinned
 SDK/provider libraries and generated third-party notices. Optional SSH native
 accelerators are omitted in favor of upstream JavaScript fallbacks.
 
-**Track `dist/remote.mjs` and `dist/THIRD_PARTY_LICENSES.txt` in Git.** Marketplace
-installation must not require npm lifecycle scripts, a compiler, or native build
-tools. `pack:release` creates `artifacts/remote-mcp-1.0.0.zip` and its SHA-256
-checksum from an allowlist that excludes credentials, state, caches, and dependencies.
-
-CI is configured for Node 22/24 on Linux, macOS, and Windows, plus the exact
-minimum Node 22.12.0 on Linux. Live provider accounts and Windows/macOS execution
-were not exercised in this workspace. Configuring CI
-does not establish that its jobs have run. [Verification](docs/verification.md)
-records actual evidence; [release steps](docs/releasing.md) describe the remaining
-publication and deployment checks.
+`dist/` is generated locally and ignored by Git. The plugin ZIP carries the
+runtime and third-party notices so clients can install from the extracted package.
+`make dist` packages the client payload from an allowlist that excludes credentials,
+state, caches, and dependencies. `make release` also creates a
+complete source ZIP. [Verification](docs/verification.md) records the platforms
+and checks actually exercised, including the limits of host validation.
+See [release steps](docs/releasing.md) for publication and deployment checks.
 
 ## Documentation
 
@@ -262,5 +320,5 @@ publication and deployment checks.
 
 ## License
 
-MIT. See [LICENSE](LICENSE), [NOTICE](NOTICE), and
-[bundled dependency licenses](dist/THIRD_PARTY_LICENSES.txt).
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The release ZIP includes the
+bundled dependency licenses in `dist/THIRD_PARTY_LICENSES.txt`.

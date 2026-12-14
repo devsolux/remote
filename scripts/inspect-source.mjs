@@ -40,7 +40,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const { values } = parseArgs({ options: { db: { type: 'string' } }, strict: true });
     if (!values.db) throw new Error('Usage: npm run source:inspect -- --db /path/remote-plugin-<version>.zip. Offline; it approves, installs and rewrites nothing.');
     const file = resolve(values.db);
-    if (!(await lstat(file).catch(() => undefined))?.isFile()) throw new Error(`No release archive at ${values.db}; run make package (or make release) first, or pass SKILLS_DB=/path/file.zip.`);
+    if (!(await lstat(file).catch(() => undefined))?.isFile()) throw new Error(`No release archive at ${values.db}; run make dist first or pass SKILLS_DB=/path/file.zip.`);
     const bytes = await readFile(file); const digest = sha256(bytes);
     const pin = (await readFile(`${file}.sha256`, 'utf8').catch(() => null))?.split(/\s+/u)[0] ?? null;
     const release = releaseContents(bytes);

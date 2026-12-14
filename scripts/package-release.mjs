@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { root, readJSON, sha256, collectFiles, zipFiles, RELEASE_ENTRIES } from './common.mjs';
 
 const pkg = await readJSON('package.json');
-// Refuse stale or incomplete distributions. Full tests run via npm run check / CI.
-for (const [script, ...args] of [['build.mjs', '--check'], ['validate-packaging.mjs'], ['packages.mjs', '--check'], ['manifest.mjs', '--check']]) {
+// Refuse stale or incomplete distributions. Full tests run via npm run check.
+for (const [script, ...args] of [['build.mjs', '--check'], ['validate-packaging.mjs'], ['validate-portable.mjs'], ['packages.mjs', '--check'], ['manifest.mjs', '--check']]) {
   execFileSync(process.execPath, [resolve(root, 'scripts', script), ...args], { stdio: 'inherit', cwd: root });
 }
 const files = await collectFiles(RELEASE_ENTRIES);

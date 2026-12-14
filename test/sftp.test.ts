@@ -194,9 +194,11 @@ test('SFTP lstat and canonical checks reject links in roots, parents and target 
 test('SFTP reads exact bounded bytes and lists using bounded directory handles', async () => {
   const { sftp, remote } = await fixture();
   sftp.put('z.bin', Buffer.from([0, 255, 1, 2, 13, 10])); sftp.put('a.txt', 'a');
+  sftp.nodes.set('/project/empty', { type: 'directory', data: Buffer.alloc(0), mode: 0o755 });
   sftp.emptyInitialBatch = true;
   const listing = await remote.list();
   assert.deepEqual(listing.files.map((entry) => entry.path), ['a.txt', 'z.bin']);
+  assert.deepEqual(listing.directories, ['empty']);
   const read = await remote.read('z.bin');
   assert.deepEqual(read.data, Buffer.from([0, 255, 1, 2, 13, 10]));
   assert.match(read.revision, /^sha256:[a-f0-9]{64}$/u);

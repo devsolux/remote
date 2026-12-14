@@ -94,6 +94,8 @@ export interface RemoteEntry {
 
 export interface RemoteListing {
   readonly files: RemoteEntry[];
+  /** Relative directory paths for providers that expose a directory tree. */
+  readonly directories?: readonly string[];
   /** Repository-wide revision when the provider supports one. */
   readonly revision?: string;
 }

@@ -141,9 +141,12 @@ test('FTP listing is deterministic and downloads retain exact bytes across chunk
   const fake = new FakeFtp();
   fake.put('z.txt', 'z');
   fake.nodes.set('/project/folder', { type: FileType.Directory, data: Buffer.alloc(0) });
+  fake.nodes.set('/project/empty', { type: FileType.Directory, data: Buffer.alloc(0) });
   fake.put('folder/a.bin', Buffer.from([0, 1, 2, 255, 13, 10]));
   const { remote } = await fixture(fake);
-  assert.deepEqual((await remote.list()).files.map((entry) => entry.path), ['folder/a.bin', 'z.txt']);
+  const listing = await remote.list();
+  assert.deepEqual(listing.files.map((entry) => entry.path), ['folder/a.bin', 'z.txt']);
+  assert.deepEqual(listing.directories, ['empty', 'folder']);
   const result = await remote.read('folder/a.bin');
   assert.deepEqual(result.data, Buffer.from([0, 1, 2, 255, 13, 10]));
   assert.match(result.revision, /^sha256:[a-f0-9]{64}$/u);

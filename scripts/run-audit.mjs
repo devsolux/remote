@@ -49,10 +49,11 @@ try {
       const differing = record.entries.filter(entry => reviewed.get(key(entry)) !== content(entry)).map(entry => entry.path);
       if (differing.length) add('high', 'APPLIED_PLAN_DIFFERS', `${name}: the plan that ran differs from the reviewed preview (new files or different source or target content).`, differing);
       const completed = record.applied?.completed_paths ?? record.progress?.completed_paths ?? [];
+      const changed = record.applied?.files_changed ?? record.progress?.files_changed ?? completed.length;
       if (record.progress) {
-        add('high', 'PARTIAL_APPLY', `${name}: the apply failed after ${completed.length} transfer(s)${record.progress.uncertain_path ? `, with an uncertain write to ${record.progress.uncertain_path}` : ''}; baseline_saved=${record.progress.baseline_saved}. Recheck status before retrying.`, completed);
+        add('high', 'PARTIAL_APPLY', `${name}: the apply failed after ${changed} transfer(s)${record.progress.uncertain_path ? `, with an uncertain write to ${record.progress.uncertain_path}` : ''}; baseline_saved=${record.progress.baseline_saved}. Recheck status before retrying.`, completed);
       } else if (!record.applied) add('medium', 'NO_APPLY_CONFIRMATION', `${name}: the record has a plan but no applied event; it is a preview, or a failed run saved without stderr.`);
-      runs.push({ file: name, plan_id: record.plan.plan_id, applied: Boolean(record.applied), files_changed: record.applied?.files_changed ?? completed.length,
+      runs.push({ file: name, plan_id: record.plan.plan_id, applied: Boolean(record.applied), files_changed: changed,
         baseline_saved: record.applied?.baseline_saved ?? record.progress?.baseline_saved ?? null });
     }
     if (!runs.length) add('info', 'NO_MATCHING_RUNS', `No run record in ${values.runs} matches ${plan.direction} ${plan.project}.`);

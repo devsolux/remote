@@ -34,7 +34,7 @@ const result = await build({
   outfile: 'dist/remote.mjs',
   bundle: true,
   platform: 'node',
-  target: 'node22.12',
+  target: 'node24',
   format: 'esm',
   write: false,
   metafile: true,
@@ -81,9 +81,9 @@ const notices = ['Remote MCP bundled third-party licenses\nGenerated from the lo
 // https://github.com/aws/aws-sdk-js-v3/blob/main/LICENSE
 // Keep this allowlist versioned so a dependency update requires another review.
 const sharedAwsLicense = new Set([
-  '@aws-sdk/credential-provider-http@3.972.77',
-  '@aws-sdk/credential-provider-login@3.972.82',
-  '@aws-sdk/nested-clients@3.997.49',
+  '@aws-sdk/credential-provider-http@3.972.91',
+  '@aws-sdk/credential-provider-login@3.972.96',
+  '@aws-sdk/nested-clients@3.998.7',
 ]);
 for (const location of [...packages].sort()) {
   const directory = resolve(root, location);
@@ -117,5 +117,5 @@ for (const [file, bytes] of outputs) {
   }
 }
 if (!check) await chmod(resolve(root, 'dist/remote.mjs'), 0o755);
-console.log(check ? 'Tracked runtime bundle and licenses match the source.'
+console.log(check ? 'Generated runtime bundle and licenses match the source.'
   : `Built standalone dist/remote.mjs (${result.outputFiles[0].contents.length} bytes) and ${packages.size} bundled dependency licenses.`);

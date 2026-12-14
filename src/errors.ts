@@ -13,6 +13,8 @@ export class RemoteError extends Error {
 export class SyncError extends RemoteError {
   constructor(code: ErrorCode, message: string, public readonly progress: {
     readonly completed_paths: readonly string[];
+    readonly completed_paths_truncated?: true;
+    readonly files_changed?: number;
     readonly uncertain_path?: string;
     readonly baseline_saved: boolean;
   }) { super(code, message); }

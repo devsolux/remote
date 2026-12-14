@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, readFile, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // Tests compile to .test-build/test; the maintenance scripts live two directories above.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 interface Common {
+  collectFiles(entries: readonly string[]): Promise<string[]>;
   jsonDocuments(text: string, options?: { lenient?: boolean }): Record<string, unknown>[];
   zipFiles(files: readonly string[], prefix: string): Promise<Buffer>;
   unzip(bytes: Buffer): Array<{ name: string; data: Buffer; mode: number }>;
@@ -36,7 +37,8 @@ const change = (file: string, source: string, extra: Record<string, unknown> = {
 });
 
 test('release archives round-trip with fixed modes and refuse unsafe entry names', async () => {
-  const { zipFiles, unzip } = await common();
+  const { collectFiles, zipFiles, unzip } = await common();
+  await assert.rejects(collectFiles(['README.md', 'readme.md']), /case-insensitive filesystems/);
   const archive = await zipFiles(['package.json', 'dist/remote.mjs'], 'remote-test');
   assert.deepEqual(await zipFiles(['package.json', 'dist/remote.mjs'], 'remote-test'), archive, 'archives are deterministic');
   const entries = unzip(archive);
@@ -50,6 +52,48 @@ test('release archives round-trip with fixed modes and refuse unsafe entry names
   const dataStart = 30 + Buffer.byteLength('remote-test/package.json');
   const corrupt = Buffer.from(archive); corrupt[dataStart + 4] = (corrupt[dataStart + 4] ?? 0) ^ 0xff;
   assert.throws(() => unzip(corrupt));
+});
+
+test('clean removes generated directories and leaves installed packages and configuration intact', async t => {
+  const project = await scratch(t);
+  const scripts = path.join(project, 'scripts');
+  await mkdir(scripts);
+  for (const name of ['archive.mjs', 'common.mjs', 'packages.mjs', 'manifest.mjs']) {
+    await copyFile(path.join(root, 'scripts', name), path.join(scripts, name));
+  }
+  const generated = ['.build', '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache', 'node_modules/.cache', 'probe/node_modules/.cache'];
+  for (const name of generated) {
+    await mkdir(path.join(project, name), { recursive: true });
+    await writeFile(path.join(project, name, 'generated'), 'output');
+  }
+  await writeFile(path.join(project, 'node_modules', 'installed'), 'dependency');
+  await writeFile(path.join(project, '.env'), 'fixture');
+
+  const clean = () => spawnSync(process.execPath, [path.join(scripts, 'archive.mjs'), 'clean'], { encoding: 'utf8' });
+  const unmarked = clean();
+  assert.notEqual(unmarked.status, 0);
+  assert.match(unmarked.stderr, /marker is missing/);
+  await writeFile(path.join(project, '.build', '.remote-build'), 'fixture');
+
+  if (process.platform !== 'win32') {
+    const external = await scratch(t);
+    const link = path.join(project, 'dist');
+    await rm(link, { recursive: true });
+    await symlink(external, link, 'dir');
+    const unsafe = clean();
+    assert.notEqual(unsafe.status, 0);
+    assert.match(unsafe.stderr, /not a real repository directory/);
+    assert.equal(await readFile(path.join(project, '.build', 'generated'), 'utf8'), 'output');
+    await unlink(link);
+    await mkdir(link);
+  }
+
+  const result = clean();
+  assert.equal(result.status, 0, result.stderr);
+  for (const name of generated) await assert.rejects(lstat(path.join(project, name)), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(project, '.env'), 'utf8'), 'fixture');
+  assert.equal(await readFile(path.join(project, 'node_modules', 'installed'), 'utf8'), 'dependency');
+  assert.equal(clean().stdout.trim(), 'Nothing to clean.');
 });
 
 test('CLI output parsing splits event documents and tolerates diagnostics only when asked', async () => {
@@ -84,10 +128,13 @@ test('run audit passes a clean preview and flags overwrites, partial pages and u
   await mkdir(runs);
   const applied = JSON.stringify({ event: 'applied', project: 'site', direction: 'push', completed_paths: ['index.html', 'extra.js'], files_changed: 2, baseline_saved: true });
   await writeFile(path.join(runs, 'apply.json'), `${preview('00000000-0000-4000-8000-000000000002', [change('index.html', 'a'), change('extra.js', 'd')])}${applied}\n`);
+  const partial = { progress: { completed_paths: ['index.html'], completed_paths_truncated: true, files_changed: 3, baseline_saved: false } };
+  await writeFile(path.join(runs, 'partial.json'), `${preview(id, [change('index.html', 'a')])}${JSON.stringify(partial)}\n`);
   const drifted = script('run-audit.mjs', ['--proposal', clean, '--runs', runs, '--now', '2026-10-21T12:00:00Z']);
   assert.equal(drifted.status, 1);
-  const audit = JSON.parse(drifted.stdout) as { runs: unknown[]; findings: Array<{ code: string; paths?: string[] }> };
-  assert.equal(audit.runs.length, 1);
+  const audit = JSON.parse(drifted.stdout) as { runs: Array<{ file: string; files_changed: number }>; findings: Array<{ code: string; paths?: string[] }> };
+  assert.equal(audit.runs.length, 2);
+  assert.equal(audit.runs.find(run => run.file === 'partial.json')?.files_changed, 3);
   assert.deepEqual(audit.findings.find(finding => finding.code === 'APPLIED_PLAN_DIFFERS')?.paths, ['extra.js']);
   assert.notEqual(script('run-audit.mjs', ['--proposal', path.join(base, 'missing.json')]).status, 0);
 });

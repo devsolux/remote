@@ -13,7 +13,6 @@
   "keywords": ["mcp", "filesystem", "sftp", "ftp", "s3", "github", "sync", "developer-tools"],
   "extensions": {
     "com.openai": {
-      "requires_local_executor": true,
       "interface": {
         "displayName": "Remote MCP",
         "shortDescription": "Project sync over FTP, SFTP, S3 and GitHub",

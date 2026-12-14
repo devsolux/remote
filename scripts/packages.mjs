@@ -35,7 +35,7 @@ export async function packageFiles() {
   const result = {
     'plugin.json': {
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: PLUGIN, version: pkg.version, description: DESCRIPTION, author, ...identity,
-      extensions: { 'com.openai': { requires_local_executor: true, interface: {
+      extensions: { 'com.openai': { interface: {
         displayName: 'Remote MCP', shortDescription: 'Project sync over FTP, SFTP, S3 and GitHub', developerName: pkg.author,
         category: 'Productivity', capabilities: ['Read', 'Write'], websiteURL: pkg.homepage,
       } } },

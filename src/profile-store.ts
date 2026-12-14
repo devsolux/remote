@@ -4,7 +4,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { RemoteError, errorCode } from './errors.js';
+import { checkCancelled, RemoteError, errorCode } from './errors.js';
 import type { Credential } from './remote/types.js';
 
 export interface ProfilePathOptions {
@@ -311,12 +311,14 @@ async function lockConflict(lockPath: string): Promise<RemoteError> {
 }
 
 /** An exclusive cross-process lock avoids lost profile updates; stale locks fail closed. */
-export async function withPrivateLock<T>(directory: string, operation: () => Promise<T>, waitMs = 5000): Promise<T> {
+export async function withPrivateLock<T>(directory: string, operation: () => Promise<T>, waitMs = 5000, signal?: AbortSignal): Promise<T> {
+  checkCancelled(signal);
   await ensurePrivateDirectory(directory);
   const lockPath = path.join(directory, '.profile.lock');
   const deadline = Date.now() + waitMs;
   let handle: Awaited<ReturnType<typeof open>>;
   for (;;) {
+    checkCancelled(signal);
     try { handle = await open(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 0o600); break; }
     catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error;
@@ -334,6 +336,7 @@ export async function withPrivateLock<T>(directory: string, operation: () => Pro
     if (process.platform === 'win32') await windowsAcl(lockPath, 'protect');
     assertPrivateInfo(identity, false);
     await handle.writeFile(`${process.pid}\n`);
+    checkCancelled(signal);
     return await operation();
   } catch (error) {
     failed = true;

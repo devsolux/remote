@@ -14,7 +14,7 @@
     "url": "https://github.com/devsolux/remote/issues"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=24.0.0"
   },
   "bin": {
     "remote-mcp": "dist/remote.mjs"
@@ -32,8 +32,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "start": "node dist/remote.mjs",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
-    "validate:plugins": "node scripts/validate-packaging.mjs",
-    "check": "npm run typecheck && npm run build:check && npm test && npm run validate:plugins && npm run packages:check && npm run schemas:check",
+    "validate:plugins": "node scripts/validate-packaging.mjs && node scripts/validate-portable.mjs",
+    "check": "npm run typecheck && npm test && npm run build:check && npm run validate:plugins && npm run packages:check && npm run schemas:check",
     "packages:generate": "node scripts/packages.mjs --write",
     "packages:check": "node scripts/packages.mjs --check",
     "schemas:write": "node scripts/schemas.mjs --write",
@@ -45,16 +45,17 @@
     "pack:release": "node scripts/package-release.mjs"
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "3.1154.0",
-    "@modelcontextprotocol/sdk": "1.32.1",
-    "@types/node": "22.19.0",
+    "@aws-sdk/client-s3": "3.1189.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/node": "24.19.5",
     "@types/ssh2": "1.15.6",
-    "basic-ftp": "6.2.3",
-    "esbuild": "0.27.2",
-    "ignore": "7.0.13",
+    "ajv": "8.20.0",
+    "basic-ftp": "6.2.6",
+    "esbuild": "0.28.2",
+    "ignore": "7.0.17",
     "ssh2": "1.17.0",
-    "typescript": "5.9.3",
-    "zod": "3.25.76"
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public"

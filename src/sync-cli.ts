@@ -4,6 +4,12 @@ import { RemoteError } from './errors.js';
 import { PathPolicy } from './path-policy.js';
 import { SyncService } from './sync.js';
 
+function pageNumber(value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!/^\d+$/u.test(value)) throw new RemoteError('INVALID_ARGUMENT', 'Status offset and limit must be decimal integers.');
+  return Number(value);
+}
+
 export async function runSyncCommand(args: string[], config: RuntimeConfig): Promise<boolean> {
   const command = args[0];
   if (command !== 'status' && command !== 'push' && command !== 'pull') return false;
@@ -20,8 +26,8 @@ export async function runSyncCommand(args: string[], config: RuntimeConfig): Pro
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
   try {
     if (command === 'status') {
-      const offset = values.offset === undefined ? 0 : Number(values.offset);
-      const limit = values.limit === undefined ? 200 : Number(values.limit);
+      const offset = pageNumber(values.offset, 0);
+      const limit = pageNumber(values.limit, 200);
       const result = await runtime.status({ project: positionals[0]!, offset, limit }, controller.signal);
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     } else {

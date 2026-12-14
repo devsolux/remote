@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { root, readJSON, sha256, fail, collectFiles, zipFiles, PLUGIN_ENTRIES, RELEASE_ENTRIES } from './common.mjs';
 import { checkPackages } from './packages.mjs';
@@ -7,6 +7,10 @@ import { checkManifest } from './manifest.mjs';
 
 const OUT = resolve(root, '.build');
 const MARKER = '.remote-build';
+const CLEAN_DIRECTORIES = [
+  '.test-build', 'build', 'dist', 'artifacts', 'coverage', '.cache', '.npm', '.npm-cache',
+  'node_modules/.cache', 'probe/node_modules/.cache',
+];
 
 /** .build/ belongs to this script only when it carries the marker; anything else there is never adopted or deleted. */
 async function output(create) {
@@ -25,7 +29,7 @@ async function output(create) {
 async function archive(kind) {
   const { version } = await readJSON('package.json');
   // Refuse stale runtimes, manifests and source records; full tests run via make check.
-  for (const [script, ...args] of [['build.mjs', '--check'], ['validate-packaging.mjs']]) {
+  for (const [script, ...args] of [['build.mjs', '--check'], ['validate-packaging.mjs'], ['validate-portable.mjs']]) {
     execFileSync(process.execPath, [resolve(root, 'scripts', script), ...args], { stdio: 'inherit', cwd: root });
   }
   await checkPackages();
@@ -42,28 +46,22 @@ async function archive(kind) {
   console.log(`.build/${prefix}.zip: ${files.length} files, sha256 ${digest}. Local package only; nothing was signed, published or installed.`);
 }
 
-/** A directory is removed only while it holds nothing but TypeScript compiler output. */
-async function compilerOutput(directory) {
-  for (const item of await readdir(directory, { withFileTypes: true })) {
-    const path = join(directory, item.name);
-    if (item.isDirectory()) { if (!await compilerOutput(path)) return false; }
-    else if (!item.isFile() || !/\.(?:js|js\.map|d\.ts|d\.ts\.map|json)$/u.test(item.name)) return false;
-  }
-  return true;
-}
-
 async function clean() {
-  const removed = []; const kept = [];
-  if (await output(false)) { await rm(OUT, { recursive: true }); removed.push('.build/'); }
-  // .test-build/ is tsc output; dist/ holds the tracked standalone runtime that marketplace installs execute.
-  for (const name of ['.test-build', 'dist']) {
-    const directory = resolve(root, name); const info = await lstat(directory).catch(() => undefined);
+  const project = await realpath(root);
+  const directories = await output(false) ? ['.build'] : [];
+  for (const name of CLEAN_DIRECTORIES) {
+    const directory = resolve(project, name);
+    const info = await lstat(directory).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
     if (!info) continue;
-    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`Refusing to remove ${name}/: it is not a real directory.`);
-    if (await compilerOutput(directory)) { await rm(directory, { recursive: true }); removed.push(`${name}/`); }
-    else kept.push(`${name}/`);
+    if (!info.isDirectory() || await realpath(directory) !== directory) {
+      throw new Error(`Refusing to remove ${name}/: it is not a real repository directory.`);
+    }
+    directories.push(name);
   }
-  console.log(`${removed.length ? `Removed ${removed.join(' and ')}` : 'Nothing to clean'}${kept.length ? `; kept ${kept.join(' and ')} (not compiler-only output)` : ''}. node_modules, probe/ and REMOTE_DB_DIR are untouched.`);
+  for (const name of directories) await rm(resolve(project, name), { recursive: true, force: true });
+  console.log(directories.length ? `Removed ${directories.map(name => `${name}/`).join(', ')}.` : 'Nothing to clean.');
 }
 
 const command = process.argv[2];
