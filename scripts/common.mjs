@@ -41,7 +41,7 @@ const BUNDLE_FILES = ['dist/remote.mjs', 'dist/THIRD_PARTY_LICENSES.txt'];
 export const RELEASE_ENTRIES = [
   ...HOST_FILES, '.gitattributes', '.gitignore', '.npmrc',
   'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.test.json',
-  'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'Makefile', 'remote.sh', 'SOURCE-MANIFEST.json',
+  'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'AGENTS.md', 'CLAUDE.md', 'Makefile', 'remote.sh', 'SOURCE-MANIFEST.json',
   'probe/package.json', 'probe/package-lock.json', 'probe/sdk-client.mjs',
   'src', 'test', 'scripts', 'schemas', 'docs', ...BUNDLE_FILES,
 ];
